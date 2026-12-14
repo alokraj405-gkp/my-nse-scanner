@@ -5,7 +5,10 @@ import requests
 import pyotp
 import yfinance as yf
 from NorenRestApiPy.NorenApi import NorenApi
-import config
+try:
+    import config
+except ImportError:
+    config = None
 
 # Top Liquid NSE F&O Stocks
 FNO_STOCKS = [
@@ -17,6 +20,8 @@ FNO_STOCKS = [
 ]
 
 def get_api():
+    if config is None:
+        return None
     try:
         api = NorenApi(
             host='https://api.shoonya.com/NorenWClientTP/',
