@@ -405,7 +405,7 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
     if not hist_df.empty:
         hist_df = hist_df.sort_values(["Days Count", "Yesterday Deliv %"], ascending=[False, False])
     return pd.DataFrame(results), hist_df
-    def fetch_nse_oi_gainer_loser_match(min_oi_pct=6.0):
+def fetch_nse_oi_gainer_loser_match(min_oi_pct=6.0):
     """
     NSE ki Derivatives 'Change in Open Interest' (OI Spurts > 6%) list ko
     Capital Market 'F&O Securities Top Gainers & Losers' list se match karke
