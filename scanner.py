@@ -88,19 +88,3 @@ def fetch_nse_oi_gainer_loser_match(min_oi_pct=6.0):
     if not res_df.empty:
         res_df = res_df.sort_values(by="OI Chg %", ascending=False).reset_index(drop=True)
     return res_df
-    def fetch_indices():
-    s = get_nse_session()
-    indices_data = {}
-    try:
-        r = s.get("https://www.nseindia.com/api/allIndices", timeout=8)
-        if r.status_code == 200:
-            for item in r.json().get("data", []):
-                name = str(item.get("index", "")).strip()
-                if name in ["NIFTY 50", "NIFTY BANK", "NIFTY FIN SERVICE", "INDIA VIX"]:
-                    indices_data[name] = {
-                        "last": float(item.get("last", 0) or 0),
-                        "percentChange": float(item.get("percentChange", 0) or 0),
-                    }
-    except Exception:
-        pass
-    return indices_data
