@@ -643,11 +643,6 @@ if sec_extra and not df.empty:
 
 for idx, note in enumerate(st.session_state.custom_notes):
     st.markdown(f"<div class='neon-card'><b>📌 Custom Section #{idx+1}:</b> {note}</div>", unsafe_allow_html=True)
-
-# --- AUTOMATIC REFRESH LOOP ---
-if auto_refresh:
-    time.sleep(refresh_sec)
-    st.rerun()
     # ==============================================================================
 # NSE LIVE MATCH: CHANGE IN OI (> 6%) + F&O GAINERS & LOSERS
 # ==============================================================================
@@ -697,3 +692,7 @@ if not matched_df.empty:
         st.dataframe(matched_df[matched_df["Status"] == "LOSER"], width="stretch", hide_index=True)
 else:
     st.info(f"Abhi NSE list mein > {min_oi_limit}% OI Change ke saath koi F&O Gainer/Loser match nahi mila.")
+# --- AUTOMATIC REFRESH LOOP ---
+if auto_refresh:
+    time.sleep(refresh_sec)
+    st.rerun()
