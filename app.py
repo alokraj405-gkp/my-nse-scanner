@@ -1,149 +1,650 @@
+import time
 import streamlit as st
-import pyotp
-from scanner import ShoonyaApiPy, fetch_piyush_trading_data
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+from datetime import datetime
+import scanner
 
-st.set_page_config(page_title="Piyush Trading", layout="wide")
+try:
+    import config as local_config
+except Exception:
+    local_config = None
 
+st.set_page_config(
+    page_title="PIYUSH · NSE F&O AI COMMAND DESK",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# --- FUTURISTIC NEON DARK GLASS THEME ---
 st.markdown("""
-    <style>
-    .main-title { font-size: 32px; font-weight: 800; color: #1E88E5; margin-bottom: 0px; }
-    .sub-title { font-size: 14px; color: #888; margin-bottom: 20px; }
-    </style>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+html, body, [class*="css"] {
+    font-family: 'Inter', sans-serif;
+    background-color: #060b16;
+    color: #edf3ff;
+}
+.stApp {
+    background: radial-gradient(circle at 15% 10%, #102342 0%, #060b16 48%, #040811 100%);
+}
+.neon-card {
+    background: linear-gradient(160deg, rgba(19, 32, 56, 0.92), rgba(11, 19, 34, 0.96));
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    box-shadow: 0 0 18px rgba(14, 165, 233, 0.14);
+    border-radius: 14px;
+    padding: 15px 18px;
+    margin-bottom: 12px;
+}
+.neon-card-gold {
+    background: linear-gradient(160deg, rgba(45, 36, 16, 0.94), rgba(16, 22, 36, 0.96));
+    border: 1px solid rgba(250, 204, 21, 0.5);
+    box-shadow: 0 0 22px rgba(250, 204, 21, 0.18);
+    border-radius: 14px;
+    padding: 15px 18px;
+    margin-bottom: 12px;
+}
+.grip-banner {
+    background: linear-gradient(90deg, rgba(16, 42, 66, 0.95), rgba(24, 58, 92, 0.95));
+    border: 1px solid rgba(34, 229, 139, 0.45);
+    border-radius: 14px;
+    padding: 14px 20px;
+    margin-bottom: 14px;
+}
+.metric-title {
+    font-size: 11px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: #8fa3c4;
+    font-weight: 700;
+}
+.metric-val {
+    font-size: 27px;
+    font-weight: 800;
+    margin-top: 4px;
+}
+.green-neon { color: #22e58b; text-shadow: 0 0 10px rgba(34,229,139,0.35); }
+.red-neon { color: #ff5c75; text-shadow: 0 0 10px rgba(255,92,117,0.35); }
+.cyan-neon { color: #38bdf8; text-shadow: 0 0 10px rgba(56,189,248,0.35); }
+.gold-neon { color: #facc15; text-shadow: 0 0 10px rgba(250,204,21,0.35); }
+.top-banner {
+    background: linear-gradient(90deg, rgba(14,28,54,0.95), rgba(20,42,78,0.9), rgba(14,28,54,0.95));
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 16px;
+    padding: 14px 22px;
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+</style>
 """, unsafe_allow_html=True)
 
-st.markdown('<div class="main-title">Piyush Trading</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-title">NSE F&O Live Market Scanner & Open Interest Dashboard</div>', unsafe_allow_html=True)
-
-def find_secret(possible_keys):
-    # टॉप-लेवल और नेस्टेड दोनों तरह के Secrets चेक करता है
-    for k in possible_keys:
-        if k in st.secrets:
-            return st.secrets[k]
-    for section in st.secrets.values():
-        if isinstance(section, dict) or hasattr(section, "get"):
-            for k in possible_keys:
-                if k in section:
-                    return section[k]
-    return ""
-
-def connect_shoonya(user_id, password, totp_key, vc, api_key, imei="abc1234"):
+# --- SAFE SECRETS HELPER ---
+def get_broker_secrets():
+    shoonya_creds = None
+    zerodha_key = ""
     try:
-        api = ShoonyaApiPy()
-        totp = pyotp.TOTP(totp_key.strip()).now()
-        ret = api.login(
-            userid=user_id.strip(),
-            password=password.strip(),
-            twoFA=totp,
-            vendor_code=vc.strip(),
-            api_secret=api_key.strip(),
-            imei=imei.strip()
-        )
-        if ret and ret.get('stat') == 'Ok':
-            return api, "Connected"
-        return None, f"Login Failed: {ret}"
-    except Exception as e:
-        return None, f"Error: {str(e)}"
+        if "shoonya" in st.secrets:
+            shoonya_creds = dict(st.secrets["shoonya"])
+        if "ZERODHA_API_KEY" in st.secrets:
+            zerodha_key = st.secrets["ZERODHA_API_KEY"]
+    except Exception:
+        pass
 
-# पहले Secrets से ऑटो-कनेक्ट करने की कोशिश करें
-if 'api' not in st.session_state:
-    s_uid = find_secret(["USER_ID", "user_id", "UID", "uid", "SHOONYA_USER"])
-    s_pwd = find_secret(["PASSWORD", "password", "PWD", "pwd", "SHOONYA_PASS"])
-    s_totp = find_secret(["TOTP_KEY", "totp_key", "TOTP", "totp", "FACTOR2", "factor2"])
-    s_vc = find_secret(["VC", "vc", "VENDOR_CODE", "vendor_code"])
-    s_api = find_secret(["API_KEY", "api_key", "API_SECRET", "api_secret", "SECRET_KEY"])
-    s_imei = find_secret(["IMEI", "imei"]) or "abc1234"
+    if shoonya_creds is None and local_config is not None:
+        try:
+            shoonya_creds = {
+                "USER_ID": getattr(local_config, "USER_ID", ""),
+                "PASSWORD": getattr(local_config, "PASSWORD", ""),
+                "TOTP_SECRET": getattr(local_config, "TOTP_SECRET", ""),
+                "VENDOR_CODE": getattr(local_config, "VENDOR_CODE", ""),
+                "API_SECRET": getattr(local_config, "API_SECRET", ""),
+            }
+            if not shoonya_creds["USER_ID"]:
+                shoonya_creds = None
+        except Exception:
+            shoonya_creds = None
 
-    if all([s_uid, s_pwd, s_totp, s_vc, s_api]):
-        api_obj, msg = connect_shoonya(s_uid, s_pwd, s_totp, s_vc, s_api, s_imei)
-        if api_obj:
-            st.session_state['api'] = api_obj
-            st.session_state['status_msg'] = "Connected via Secrets"
+    return shoonya_creds, zerodha_key
 
-tab_home, tab_market = st.tabs(["HOME", "MARKET DATA"])
+# --- PASSWORD GATE (Enter Dabate Hi Unlock Hoga) ---
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
 
-with tab_home:
-    st.subheader("Welcome to Piyush Trading")
-    
-    if 'api' in st.session_state and st.session_state['api'] is not None:
-        st.success("✅ Shoonya API Connected Successfully (Live F&O Feed Active)")
-    else:
-        st.warning("Shoonya API कनेक्ट नहीं है। नीचे अपनी डिटेल्स भरकर कनेक्ट करें:")
-        with st.form("shoonya_login_form"):
-            c1, c2 = st.columns(2)
-            with c1:
-                uid_in = st.text_input("User ID (जैसे FA12345)")
-                pwd_in = st.text_input("Password", type="password")
-                totp_in = st.text_input("TOTP Secret Key (6 अंकों का OTP नहीं, लंबी Key डालें)")
-            with c2:
-                vc_in = st.text_input("Vendor Code (जैसे FA12345_U)")
-                api_in = st.text_input("API Secret Key", type="password")
-                imei_in = st.text_input("IMEI", value="abc1234")
-            
-            submit = st.form_submit_button("🔌 Connect Shoonya API")
-            if submit:
-                if all([uid_in, pwd_in, totp_in, vc_in, api_in]):
-                    api_obj, msg = connect_shoonya(uid_in, pwd_in, totp_in, vc_in, api_in, imei_in)
-                    if api_obj:
-                        st.session_state['api'] = api_obj
-                        st.rerun()
-                    else:
-                        st.error(msg)
+if not st.session_state.authenticated:
+    c1, c2, c3 = st.columns([1, 1.2, 1])
+    with c2:
+        st.markdown("<div class='neon-card' style='text-align:center;margin-top:60px;'>", unsafe_allow_html=True)
+        st.markdown("## 🛡️ PIYUSH · NSE F&O AI TERMINAL")
+        st.caption("Authorized Trading Command Desk")
+        with st.form("login_form", clear_on_submit=False):
+            pwd = st.text_input("Access Password Daalein", type="password", placeholder="••••••••••")
+            submitted = st.form_submit_button("🔓 Unlock Terminal", width="stretch", type="primary")
+            if submitted:
+                if pwd == "Piyush@2026":
+                    st.session_state.authenticated = True
+                    st.rerun()
                 else:
-                    st.error("कृपया सभी बॉक्स भरें।")
+                    st.error("Galat Password! Dobara check karein.")
+        st.markdown("</div>", unsafe_allow_html=True)
+    st.stop()
 
-with tab_market:
-    col_btn, col_info = st.columns([1, 4])
-    with col_btn:
-        refresh = st.button("🔄 Refresh Live Data", use_container_width=True)
-    with col_info:
-        st.caption("सभी फ़िल्टर केवल सक्रिय NSE F&O Securities पर लागू हैं।")
+def make_sentiment_gauge(score_val, title_text="MARKET BREADTH"):
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number",
+        value=score_val,
+        number={'suffix': "%", 'font': {'size': 25, 'color': '#edf3ff'}},
+        title={'text': title_text, 'font': {'size': 12, 'color': '#94a3b8'}},
+        gauge={
+            'axis': {'range': [0, 100], 'tickwidth': 1, 'tickcolor': "#475569"},
+            'bar': {'color': "#38bdf8", 'thickness': 0.25},
+            'bgcolor': "rgba(15, 23, 42, 0.6)",
+            'borderwidth': 1,
+            'bordercolor': "#334155",
+            'steps': [
+                {'range': [0, 35], 'color': "rgba(255, 92, 117, 0.55)"},
+                {'range': [35, 65], 'color': "rgba(250, 204, 21, 0.45)"},
+                {'range': [65, 100], 'color': "rgba(34, 229, 139, 0.55)"}
+            ],
+        }
+    ))
+    fig.update_layout(height=205, margin=dict(l=18, r=18, t=36, b=8), paper_bgcolor="rgba(0,0,0,0)", font={'color': "#edf3ff"})
+    return fig
 
-    api = st.session_state.get('api')
-    if not api:
-        st.warning("डेटा देखने के लिए पहले HOME टैब में जाकर Shoonya API कनेक्ट करें।")
+# --- SIDEBAR ---
+with st.sidebar:
+    st.markdown("### 🔄 LIVE AUTO-REFRESH")
+    auto_refresh = st.toggle("Auto-Refresh Chalu Rakhein", value=True)
+    refresh_sec = st.selectbox("Refresh Interval (Seconds)", [15, 30, 60, 120], index=1)
+
+    st.divider()
+    st.markdown("### 🎛️ SECTION ADD / REMOVE")
+    sec_special_1 = st.checkbox("⭐ LIST 1: F&O > ±2% & OI > +7% (Pakad)", value=True)
+    sec_special_2 = st.checkbox("⭐ LIST 2: High Delivery + Pre-Open (6 Days)", value=True)
+    sec_overview = st.checkbox("1. Market Overview & Gauges", value=True)
+    sec_gainers = st.checkbox("2. Top Gainers & Losers", value=True)
+    sec_oi = st.checkbox("3. NSE OI Dashboard (PCR & Max Pain)", value=True)
+    sec_futures = st.checkbox("4. Futures Buildup Scanner", value=True)
+    sec_delivery = st.checkbox("5. Delivery Scanner (Today vs Prev)", value=True)
+    sec_pressure = st.checkbox("6. Heavy Buying & Selling Pressure (Time Log)", value=True)
+    sec_extra = st.checkbox("7. Indicators, Volume & Broker Order", value=True)
+
+    st.divider()
+    st.markdown("### 🔄 DUAL BROKER SWITCH")
+    broker_mode = st.selectbox("Execution Routing", ["Auto (Shoonya -> Zerodha)", "Shoonya Only", "Zerodha Only"])
+
+    shoonya_creds, default_z_key = get_broker_secrets()
+    shoonya_api = None
+    if shoonya_creds:
+        shoonya_api, sh_status = scanner.connect_shoonya(shoonya_creds)
+        st.caption(f"🟢 {sh_status}" if shoonya_api else f"🟡 {sh_status}")
     else:
-        if refresh or 'market_data' not in st.session_state:
-            with st.spinner("NSE F&O और Derivatives OI डेटा स्कैन हो रहा है..."):
-                st.session_state['market_data'] = fetch_piyush_trading_data(api)
+        st.caption("🟡 Shoonya offline (NSE/YF Live Data Active)")
 
-        data = st.session_state.get('market_data', {})
+    with st.expander("🟠 Zerodha Kite Backup Setup"):
+        z_api_key = st.text_input("Kite API Key", value=default_z_key, type="password")
+        z_token = st.text_input("Daily Access Token", type="password")
+        zerodha_api = None
+        if z_api_key and z_token:
+            zerodha_api, z_status = scanner.connect_zerodha(z_api_key, z_token)
+            st.caption(z_status)
 
-        if data:
-            st.markdown("### 1. Pre-Open Market — Securities in F&O")
-            b = data['breadth']
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Advances (F&O)", b['Advances'])
-            c2.metric("Declines (F&O)", b['Declines'])
-            c3.metric("Unchanged (F&O)", b['Unchanged'])
+    st.divider()
+    st.markdown("### 💰 RISK & POSITION SIZER")
+    capital = st.number_input("Trading Capital (₹)", min_value=10000, value=100000, step=10000)
+    risk_pct = st.slider("Max Risk Per Trade (%)", 0.5, 3.0, 1.0, 0.25)
+    leverage = st.selectbox("Intraday Margin (MIS)", [1.0, 3.0, 5.0], index=2)
+    st.info(f"Per-Trade Max SL Limit: **₹{capital * risk_pct / 100:,.0f}**")
 
-            st.divider()
+    st.divider()
+    if "custom_notes" not in st.session_state:
+        st.session_state.custom_notes = []
+    new_sec = st.text_input("Naya Custom Card Jodein", placeholder="e.g. Bank Nifty 53000 Levels")
+    if st.button("➕ Add Custom Section", width="stretch") and new_sec.strip():
+        st.session_state.custom_notes.append(new_sec.strip())
 
-            st.markdown("### 5. Top 20 Gainers/Losers + >7% Change in Open Interest (High Conviction)")
-            ov_col1, ov_col2 = st.columns(2)
-            with ov_col1:
-                st.success("🟢 Overlap Gainers (Top 20 + >7% OI)")
-                st.dataframe(data['overlap_gainers'], use_container_width=True, hide_index=True)
-            with ov_col2:
-                st.error("🔴 Overlap Losers (Top 20 + >7% OI)")
-                st.dataframe(data['overlap_losers'], use_container_width=True, hide_index=True)
+# --- TOP HEADER ---
+now_dt = datetime.now()
+now_str = now_dt.strftime('%d %b %Y | %H:%M:%S IST')
+time_only = now_dt.strftime('%H:%M:%S')
+status_badge = f"● AUTO-REFRESH ON ({refresh_sec}s)" if auto_refresh else "⏸ AUTO-REFRESH PAUSED"
 
-            st.divider()
+st.markdown(f"""
+<div class="top-banner">
+  <div>
+    <span style="font-size:21px;font-weight:800;color:#38bdf8;">⚡ PIYUSH · NSE F&O AI COMMAND DESK</span><br>
+    <span style="font-size:12px;color:#94a3b8;">Last Updated: <b style="color:#edf3ff;">{now_str}</b> · Time-Stamped Buy/Sell Pressure · 6-Day Delivery Tracker</span>
+  </div>
+  <div>
+    <span style="background:rgba(34,229,139,0.15);border:1px solid #22e58b;color:#22e58b;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;">{status_badge}</span>
+  </div>
+</div>
+""", unsafe_allow_html=True)
 
-            st.markdown("### 2. Top 20 Gainers / Losers (F&O Securities)")
-            g_col, l_col = st.columns(2)
-            with g_col:
-                st.markdown("**Top 20 F&O Gainers**")
-                st.dataframe(data['top_20_gainers'], use_container_width=True, hide_index=True)
-            with l_col:
-                st.markdown("**Top 20 F&O Losers**")
-                st.dataframe(data['top_20_losers'], use_container_width=True, hide_index=True)
+col_btn1, col_btn2, col_btn3 = st.columns([1.2, 2, 1.2])
+with col_btn1:
+    refresh_now = st.button("🚀 SCAN NOW (INSTANT)", type="primary", width="stretch")
+with col_btn2:
+    search_stock = st.text_input("🔍 Kisi bhi F&O Stock ko Search karein", placeholder="Type RELIANCE, SBIN, LUPIN, COFORGE...")
+with col_btn3:
+    oi_index_choice = st.selectbox("OI Dashboard Index", ["NIFTY", "BANKNIFTY"])
 
-            st.divider()
+with st.spinner("Live market data refresh ho raha hai..."):
+    st.session_state.indices = scanner.fetch_indices()
+    st.session_state.scan_df, st.session_state.hist_df = scanner.scan_full_market(capital, risk_pct, leverage)
+    st.session_state.oi_data = scanner.fetch_nse_option_chain(oi_index_choice)
 
-            st.markdown("### 3. Pre-Open Order Collection Closed (+1.5% से ऊपर या -1.5% से नीचे)")
-            st.dataframe(data['pre_open_movers'], use_container_width=True, hide_index=True)
+df = st.session_state.scan_df.copy()
+hist_df = st.session_state.hist_df.copy()
 
-            st.divider()
+# --- PRESSURE TIME-SERIES TRACKER (25% / 50% Crossover + Badh Raha vs Ghat Raha) ---
+if "prev_pressure_map" not in st.session_state:
+    st.session_state.prev_pressure_map = {}
+if "pressure_crossover_log" not in st.session_state:
+    st.session_state.pressure_crossover_log = []
+if "pressure_momentum_log" not in st.session_state:
+    st.session_state.pressure_momentum_log = []
 
-            st.markdown("### 4. Derivatives Market — Change in Open Interest (> 7% से ऊपर)")
-            st.dataframe(data['high_oi'], use_container_width=True, hide_index=True)
+if not df.empty:
+    df["Sell Pressure %"] = (100.0 - df["Buy Pressure %"]).round(1)
+    curr_map = {}
+    new_momentum_rows = []
+
+    for _, r in df.iterrows():
+        sym = r["Symbol"]
+        bp = float(r["Buy Pressure %"])
+        sp = float(r["Sell Pressure %"])
+        ltp = float(r["LTP"])
+        chg = float(r["Chg %"])
+        curr_map[sym] = {"bp": bp, "sp": sp, "ltp": ltp, "time": time_only}
+
+        prev = st.session_state.prev_pressure_map.get(sym)
+        prev_bp = prev["bp"] if prev else 50.0
+        prev_sp = prev["sp"] if prev else 50.0
+        prev_time = prev["time"] if prev else "Initial"
+
+        # 1) Check 25% & 50% Thresholds (Buy ya Sell Pressure)
+        if bp >= 50.0 and prev_bp < 50.0:
+            st.session_state.pressure_crossover_log.insert(0, {
+                "Time (IST)": time_only, "Symbol": sym, "LTP": ltp, "Chg %": chg,
+                "Trigger Alert": "🟢 BUY PRESSURE > 50% CROSS", "Buy %": bp, "Sell %": sp
+            })
+        elif bp >= 25.0 and prev_bp < 25.0:
+            st.session_state.pressure_crossover_log.insert(0, {
+                "Time (IST)": time_only, "Symbol": sym, "LTP": ltp, "Chg %": chg,
+                "Trigger Alert": "🟡 BUY PRESSURE > 25% CROSS", "Buy %": bp, "Sell %": sp
+            })
+
+        if sp >= 50.0 and prev_sp < 50.0:
+            st.session_state.pressure_crossover_log.insert(0, {
+                "Time (IST)": time_only, "Symbol": sym, "LTP": ltp, "Chg %": chg,
+                "Trigger Alert": "🔴 SELL PRESSURE > 50% CROSS", "Buy %": bp, "Sell %": sp
+            })
+        elif sp >= 25.0 and prev_sp < 25.0:
+            st.session_state.pressure_crossover_log.insert(0, {
+                "Time (IST)": time_only, "Symbol": sym, "LTP": ltp, "Chg %": chg,
+                "Trigger Alert": "🟠 SELL PRESSURE > 25% CROSS", "Buy %": bp, "Sell %": sp
+            })
+
+        # 2) Kis Time Par Kaunsa Badh Raha Hai vs Ghat Raha Hai
+        diff_bp = round(bp - prev_bp, 1)
+        if diff_bp > 0:
+            direction = f"📈 BADH RAHA HAI (+{diff_bp}%)"
+        elif diff_bp < 0:
+            direction = f"📉 GHAT RAHA HAI ({diff_bp}%)"
+        else:
+            direction = "➖ STABLE (0.0%)"
+
+        new_momentum_rows.append({
+            "Current Time": time_only,
+            "Prev Time": prev_time,
+            "Symbol": sym,
+            "LTP": ltp,
+            "Chg %": chg,
+            "Buy Pressure %": bp,
+            "Sell Pressure %": sp,
+            "Change (Badh/Ghat)": diff_bp,
+            "Live Status": direction
+        })
+
+    # Agar pehla scan hai toh top >50% aur >25% stocks ko initial log mein dikhayein
+    if not st.session_state.pressure_crossover_log:
+        for _, r in df.iterrows():
+            bp = float(r["Buy Pressure %"])
+            sp = float(r["Sell Pressure %"])
+            if bp >= 50.0:
+                st.session_state.pressure_crossover_log.append({
+                    "Time (IST)": time_only, "Symbol": r["Symbol"], "LTP": r["LTP"], "Chg %": r["Chg %"],
+                    "Trigger Alert": "🟢 BUY PRESSURE > 50%", "Buy %": bp, "Sell %": sp
+                })
+            elif sp >= 50.0:
+                st.session_state.pressure_crossover_log.append({
+                    "Time (IST)": time_only, "Symbol": r["Symbol"], "LTP": r["LTP"], "Chg %": r["Chg %"],
+                    "Trigger Alert": "🔴 SELL PRESSURE > 50%", "Buy %": bp, "Sell %": sp
+                })
+            elif bp >= 25.0 or sp >= 25.0:
+                tag = "🟡 BUY > 25%" if bp >= sp else "🟠 SELL > 25%"
+                st.session_state.pressure_crossover_log.append({
+                    "Time (IST)": time_only, "Symbol": r["Symbol"], "LTP": r["LTP"], "Chg %": r["Chg %"],
+                    "Trigger Alert": tag, "Buy %": bp, "Sell %": sp
+                })
+
+    st.session_state.pressure_crossover_log = st.session_state.pressure_crossover_log[:120]
+    st.session_state.pressure_momentum_log = new_momentum_rows
+    st.session_state.prev_pressure_map = curr_map
+
+if search_stock.strip() and not df.empty:
+    df = df[df["Symbol"].str.contains(search_stock.strip().upper())]
+    if not hist_df.empty:
+        hist_df = hist_df[hist_df["Symbol"].str.contains(search_stock.strip().upper())]
+
+# Index Strip
+idx_data = st.session_state.indices
+ic1, ic2, ic3 = st.columns(3)
+for col, (iname, info) in zip([ic1, ic2, ic3], idx_data.items()):
+    clr = "green-neon" if info["chg"] >= 0 else "red-neon"
+    arrow = "▲" if info["chg"] >= 0 else "▼"
+    with col:
+        st.markdown(f"<div class='neon-card'><div class='metric-title'>{iname}</div><div class='metric-val {clr}'>{info['ltp']:,.2f} <span style='font-size:15px;'>{arrow} {info['chg']:+.2f}%</span></div></div>", unsafe_allow_html=True)
+
+# ==============================================================================
+# SPECIAL LIST 1: F&O > ±2% + OI CHANGE > +7% + ADVANCE/DECLINE PAKAD INDICATOR
+# ==============================================================================
+if sec_special_1 and not df.empty:
+    st.markdown("### 🎯 SPECIAL LIST 1: F&O (±2% MOVER + OI CHANGE > +7%) & MARKET PAKAD")
+    fno_up = int((df["Chg %"] > 0).sum())
+    fno_down = int((df["Chg %"] < 0).sum())
+    fno_unch = int((df["Chg %"] == 0).sum())
+
+    if fno_up > fno_down * 1.35:
+        pakad_text = f"🟢 BULLS (BUYERS) KI PAKAD MAJBOOT HAI ({fno_up} UP vs {fno_down} DOWN)"
+        pakad_color = "#22e58b"
+    elif fno_down > fno_up * 1.35:
+        pakad_text = f"🔴 BEARS (SELLERS) KI PAKAD MAJBOOT HAI ({fno_down} DOWN vs {fno_up} UP)"
+        pakad_color = "#ff5c75"
+    else:
+        pakad_text = f"🟡 DONO KI TAKKAR (MIXED / SIDEWAYS) — ({fno_up} UP | {fno_down} DOWN)"
+        pakad_color = "#facc15"
+
+    st.markdown(f"""
+    <div class="grip-banner">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div>
+                <span class="metric-title">F&O ADVANCE / DECLINE / UNCHANGED</span><br>
+                <span class="green-neon" style="font-size:20px;font-weight:800;">▲ ADVANCE: {fno_up}</span>   |  
+                <span class="red-neon" style="font-size:20px;font-weight:800;">▼ DECLINE: {fno_down}</span>   |  
+                <span class="gold-neon" style="font-size:20px;font-weight:800;">■ UNCHANGED: {fno_unch}</span>
+            </div>
+            <div style="background:rgba(6,11,22,0.85);border:1px solid {pakad_color};padding:10px 18px;border-radius:12px;">
+                <span class="metric-title">AAJ KIS KI PAKAD MAJBOOT HAI?</span><br>
+                <span style="color:{pakad_color};font-size:17px;font-weight:800;">{pakad_text}</span>
+            </div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    oi_gainers = df[(df["Chg %"] >= 2.0) & (df["OI Chg %"] >= 7.0)].sort_values("OI Chg %", ascending=False)
+    oi_losers = df[(df["Chg %"] <= -2.0) & (df["OI Chg %"] >= 7.0)].sort_values("OI Chg %", ascending=False)
+
+    sp1_col1, sp1_col2 = st.columns(2)
+    cols_sp1 = ["Symbol", "LTP", "Chg %", "Pre-Open %", "OI Chg %", "Futures Signal", "SL", "Auto Qty"]
+    with sp1_col1:
+        st.markdown(f"<div class='neon-card-gold'><b class='green-neon'>🚀 TOP GAINERS (> +2%) + OI CHANGE (> +7%) — [{len(oi_gainers)} Stocks]</b></div>", unsafe_allow_html=True)
+        if not oi_gainers.empty:
+            st.dataframe(oi_gainers[cols_sp1], width="stretch", hide_index=True)
+        else:
+            st.info("Abhi koi F&O Gainer +2% aur +7% OI dono condition ek saath cross nahi kiya hai.")
+
+    with sp1_col2:
+        st.markdown(f"<div class='neon-card' style='border-color:rgba(255,92,117,0.5);'><b class='red-neon'>🔻 TOP LOSERS (< -2%) + OI CHANGE (> +7%) — [{len(oi_losers)} Stocks]</b></div>", unsafe_allow_html=True)
+        if not oi_losers.empty:
+            st.dataframe(oi_losers[cols_sp1], width="stretch", hide_index=True)
+        else:
+            st.info("Abhi koi F&O Loser -2% aur +7% OI dono condition ek saath cross nahi kiya hai.")
+
+# ==============================================================================
+# SPECIAL LIST 2: YESTERDAY HIGH DELIVERY + TODAY PRE-OPEN + 6-DAY PERSISTENCE
+# ==============================================================================
+if sec_special_2 and not df.empty:
+    st.markdown("### 📦 SPECIAL LIST 2: PICHLE DIN HIGH DELIVERY + AAJ PRE-OPEN MOVER & 6-DAY RECORD")
+    tab_today_deliv, tab_6day_track = st.tabs([
+        "🔥 Aaj Ki List (Yesterday High Delivery + Today Pre-Open)",
+        "📅 6 Din Ka Data (Kaunsa Stock Kitne Din Raha)"
+    ])
+
+    with tab_today_deliv:
+        deliv_preopen_today = df[(df["Deliv % (Prev)"] >= 50.0) & (df["Pre-Open %"].abs() >= 0.8)].sort_values("Deliv % (Prev)", ascending=False)
+        if not deliv_preopen_today.empty:
+            st.dataframe(
+                deliv_preopen_today[[
+                    "Symbol", "LTP", "Deliv % (Prev)", "Deliv Qty (Prev)",
+                    "Pre-Open %", "Chg %", "Deliv % (Today)", "OI Chg %", "SL", "Auto Qty"
+                ]],
+                width="stretch",
+                hide_index=True
+            )
+        else:
+            st.info("Abhi filter ke mutabik koi stock match nahi hua—neeche 6-Day History tab mein pichle 6 dinon ka poora record dekhein.")
+
+    with tab_6day_track:
+        if not hist_df.empty:
+            st.dataframe(
+                hist_df[[
+                    "Symbol", "LTP", "6 Din Mein Kitne Din Raha",
+                    "Yesterday Deliv %", "Today Pre-Open %", "Today Chg %", "6-Day Timeline"
+                ]],
+                width="stretch",
+                hide_index=True
+            )
+        else:
+            st.info("6-Day history data load ho raha hai.")
+
+# ==============================================================================
+# 1. MARKET OVERVIEW & SPEEDOMETER GAUGES
+# ==============================================================================
+if sec_overview and not df.empty:
+    st.markdown("### 📊 1. MARKET OVERVIEW & SENTIMENT GAUGE")
+    fno_up = int((df["Chg %"] > 0).sum())
+    fno_down = int((df["Chg %"] < 0).sum())
+    fno_unch = int((df["Chg %"] == 0).sum())
+    tot_stocks = len(df)
+    bull_score = round((fno_up / max(tot_stocks, 1)) * 100, 1)
+
+    m1, m2, m3, m4, m5 = st.columns([1, 1, 1, 1, 1.4])
+    m1.markdown(f"<div class='neon-card'><div class='metric-title'>F&O UP</div><div class='metric-val green-neon'>{fno_up}</div></div>", unsafe_allow_html=True)
+    m2.markdown(f"<div class='neon-card'><div class='metric-title'>F&O DOWN</div><div class='metric-val red-neon'>{fno_down}</div></div>", unsafe_allow_html=True)
+    m3.markdown(f"<div class='neon-card'><div class='metric-title'>UNCHANGED</div><div class='metric-val gold-neon'>{fno_unch}</div></div>", unsafe_allow_html=True)
+    m4.markdown(f"<div class='neon-card'><div class='metric-title'>TOTAL STOCKS</div><div class='metric-val cyan-neon'>{tot_stocks}</div></div>", unsafe_allow_html=True)
+    with m5:
+        st.plotly_chart(make_sentiment_gauge(bull_score, "MARKET BREADTH (BULLISH %)"), width="stretch")
+
+# ==============================================================================
+# 2. TOP GAINERS & LOSERS
+# ==============================================================================
+if sec_gainers and not df.empty:
+    st.markdown("### 🏆 2. TOP GAINERS & LOSERS")
+    g_col, l_col = st.columns(2)
+    top_g = df.sort_values("Chg %", ascending=False).head(8)
+    top_l = df.sort_values("Chg %", ascending=True).head(8)
+    with g_col:
+        st.dataframe(top_g[["Symbol", "LTP", "Chg %", "Pre-Open %", "OI Chg %", "SL", "Auto Qty", "Trend"]],
+                     column_config={"Trend": st.column_config.LineChartColumn("Trend (7D)")}, width="stretch", hide_index=True)
+    with l_col:
+        st.dataframe(top_l[["Symbol", "LTP", "Chg %", "Pre-Open %", "OI Chg %", "SL", "Auto Qty", "Trend"]],
+                     column_config={"Trend": st.column_config.LineChartColumn("Trend (7D)")}, width="stretch", hide_index=True)
+
+# ==============================================================================
+# 3. NSE OI DASHBOARD (CUSTOM ANY F&O STOCK + NIFTY / BANKNIFTY)
+# ==============================================================================
+if sec_oi:
+    st.markdown("### 🎯 3. CUSTOM NSE OI & OPTION CHAIN DASHBOARD (INDEX + ANY F&O STOCK)")
+    oi_c1, oi_c2, oi_c3 = st.columns([1.3, 1.5, 1.2])
+    with oi_c1:
+        oi_pick_list = ["NIFTY", "BANKNIFTY"] + (df["Symbol"].tolist() if not df.empty else scanner.FNO_STOCKS)
+        selected_oi_drop = st.selectbox("List Se Index / F&O Stock Chunein:", oi_pick_list, index=0)
+    with oi_c2:
+        custom_oi_txt = st.text_input("Ya Kisi Bhi Stock Ka Naam Type Karein:", placeholder="e.g. INDUSINDBK, RELIANCE, HAL, SBIN...")
+    with oi_c3:
+        st.markdown("<div style='padding-top:28px;'></div>", unsafe_allow_html=True)
+        fetch_custom_oi_btn = st.button("🔎 Load Stock OI Data", width="stretch")
+
+    target_oi_sym = custom_oi_txt.strip().upper() if custom_oi_txt.strip() else selected_oi_drop
+    spot_hint_val = None
+    if not df.empty and target_oi_sym in df["Symbol"].values:
+        spot_hint_val = float(df.loc[df["Symbol"] == target_oi_sym, "LTP"].iloc[0])
+
+    oi = scanner.fetch_nse_option_chain(target_oi_sym, spot_hint=spot_hint_val)
+
+    # Top Header Info Strip
+    st.markdown(f"""
+    <div class="neon-card" style="padding:10px 18px;border-color:rgba(56,189,248,0.45);">
+        <span style="font-size:18px;font-weight:800;color:#38bdf8;">📌 {oi['symbol']}</span>   |  
+        Spot / LTP: <b style="color:#edf3ff;font-size:16px;">₹{oi['spot']:,.2f}</b>   |  
+        Net Call OI Chg: <b class="green-neon">{oi['call_chg_oi']:+,}</b>   |  
+        Net Put OI Chg: <b class="red-neon">{oi['put_chg_oi']:+,}</b>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # 6 Metric Cards: Total Call OI, Total Put OI, PCR Ratio, Max Pain, Support (PE), Resistance (CE)
+    o1, o2, o3, o4, o5, o6 = st.columns(6)
+    o1.markdown(f"<div class='neon-card'><div class='metric-title'>TOTAL CALL OI</div><div class='metric-val green-neon'>{oi['call_oi']:,}</div></div>", unsafe_allow_html=True)
+    o2.markdown(f"<div class='neon-card'><div class='metric-title'>TOTAL PUT OI</div><div class='metric-val red-neon'>{oi['put_oi']:,}</div></div>", unsafe_allow_html=True)
+    o3.markdown(f"<div class='neon-card'><div class='metric-title'>PCR RATIO</div><div class='metric-val cyan-neon'>{oi['pcr']}</div></div>", unsafe_allow_html=True)
+    o4.markdown(f"<div class='neon-card'><div class='metric-title'>MAX PAIN</div><div class='metric-val gold-neon'>{oi['max_pain']}</div></div>", unsafe_allow_html=True)
+    o5.markdown(f"<div class='neon-card'><div class='metric-title'>SUPPORT (PE)</div><div class='metric-val green-neon'>{oi['support']}</div></div>", unsafe_allow_html=True)
+    o6.markdown(f"<div class='neon-card'><div class='metric-title'>RESISTANCE (CE)</div><div class='metric-val red-neon'>{oi['resistance']}</div></div>", unsafe_allow_html=True)
+
+    oc_left, oc_right = st.columns([1.45, 1])
+    with oc_left:
+        st.dataframe(oi["df"], width="stretch", hide_index=True)
+    with oc_right:
+        fig_oi = go.Figure()
+        fig_oi.add_trace(go.Bar(x=oi["df"]["Strike"].astype(str), y=oi["df"]["Call OI"], name="Call OI", marker_color="#22e58b"))
+        fig_oi.add_trace(go.Bar(x=oi["df"]["Strike"].astype(str), y=oi["df"]["Put OI"], name="Put OI", marker_color="#ff5c75"))
+        fig_oi.update_layout(
+            title=f"{oi['symbol']} · Call vs Put OI Distribution",
+            barmode="group",
+            height=330,
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(15,23,42,0.5)",
+            font=dict(color="#edf3ff"),
+            margin=dict(l=10, r=10, t=40, b=10)
+        )
+        st.plotly_chart(fig_oi, width="stretch")
+# ==============================================================================
+# 4. FUTURES SCANNER
+# ==============================================================================
+if sec_futures and not df.empty:
+    st.markdown("### ⚡ 4. FUTURES BUILDUP SCANNER")
+    ft1, ft2, ft3, ft4 = st.tabs(["🟢 Long Buildup", "🔴 Short Buildup", "🚀 Short Covering", "⚠️ Long Unwinding"])
+    cols_fut = ["Symbol", "LTP", "Chg %", "OI Chg %", "Pivot", "SL", "Auto Qty"]
+    with ft1:
+        st.dataframe(df[df["Futures Signal"] == "Long Buildup"].sort_values("OI Chg %", ascending=False)[cols_fut], width="stretch", hide_index=True)
+    with ft2:
+        st.dataframe(df[df["Futures Signal"] == "Short Buildup"].sort_values("OI Chg %", ascending=False)[cols_fut], width="stretch", hide_index=True)
+    with ft3:
+        st.dataframe(df[df["Futures Signal"] == "Short Covering"].sort_values("Chg %", ascending=False)[cols_fut], width="stretch", hide_index=True)
+    with ft4:
+        st.dataframe(df[df["Futures Signal"] == "Long Unwinding"].sort_values("Chg %", ascending=True)[cols_fut], width="stretch", hide_index=True)
+
+# ==============================================================================
+# 5. DELIVERY SCANNER (TODAY VS PREVIOUS DAY)
+# ==============================================================================
+if sec_delivery and not df.empty:
+    st.markdown("### 📦 5. DELIVERY SCANNER (TODAY VS PREVIOUS DAY)")
+    deliv_filter = st.radio("Filter:", ["All Stocks", "High Delivery (>55%)", "Delivery Increase", "Delivery Decrease"], horizontal=True)
+    ddf = df.copy()
+    if deliv_filter == "High Delivery (>55%)":
+        ddf = ddf[ddf["Deliv % (Today)"] >= 55.0]
+    elif deliv_filter == "Delivery Increase":
+        ddf = ddf[ddf["Deliv Diff %"] > 0]
+    elif deliv_filter == "Delivery Decrease":
+        ddf = ddf[ddf["Deliv Diff %"] < 0]
+    st.dataframe(ddf.sort_values("Deliv % (Today)", ascending=False)[["Symbol", "LTP", "Chg %", "Deliv Qty (Today)", "Traded Qty (Today)", "Deliv % (Today)", "Deliv Qty (Prev)", "Traded Qty (Prev)", "Deliv % (Prev)", "Deliv Diff %"]], width="stretch", hide_index=True)
+
+# ==============================================================================
+# 6. HEAVY BUYING & SELLING SCANNER (25% / 50% TIME LOG + BADH RAHA VS GHAT RAHA)
+# ==============================================================================
+if sec_pressure and not df.empty:
+    st.markdown("### 🔥 6. HEAVY BUYING & SELLING PRESSURE (EXACT TIME LOG & RISING/FALLING)")
+    p1, p2, p3, p4 = st.tabs([
+        "⏱️ 25% & 50% Crossover Time Log",
+        "📈 Badh Raha Hai vs 📉 Ghat Raha Hai (By Time)",
+        "🟢 Live Buy Pressure (>25% / >50%)",
+        "🔴 Live Sell Pressure (>25% / >50%)"
+    ])
+
+    with p1:
+        st.caption("Exact IST Time jab kisi stock ka Buy ya Sell Pressure 25% ya 50% ke upar gaya:")
+        if st.session_state.pressure_crossover_log:
+            log_df = pd.DataFrame(st.session_state.pressure_crossover_log)
+            if search_stock.strip():
+                log_df = log_df[log_df["Symbol"].str.contains(search_stock.strip().upper())]
+            st.dataframe(log_df, width="stretch", hide_index=True)
+        else:
+            st.info("Crossover data record ho raha hai...")
+
+    with p2:
+        st.caption("Har refresh cycle par kis time kaunsa stock badh raha hai (Buy Pressure rise) aur kaunsa ghat raha hai (Buy Pressure drop):")
+        mom_df = pd.DataFrame(st.session_state.pressure_momentum_log)
+        if not mom_df.empty:
+            if search_stock.strip():
+                mom_df = mom_df[mom_df["Symbol"].str.contains(search_stock.strip().upper())]
+            c_up, c_dn = st.columns(2)
+            with c_up:
+                st.markdown("**📈 Kis Time Kaunsa Badh Raha Hai (Rising Momentum)**")
+                rising = mom_df[mom_df["Change (Badh/Ghat)"] >= 0].sort_values(["Change (Badh/Ghat)", "Buy Pressure %"], ascending=False)
+                st.dataframe(rising[["Current Time", "Symbol", "LTP", "Buy Pressure %", "Change (Badh/Ghat)", "Live Status"]], width="stretch", hide_index=True)
+            with c_dn:
+                st.markdown("**📉 Kis Time Kaunsa Ghat Raha Hai (Falling Momentum)**")
+                falling = mom_df[mom_df["Change (Badh/Ghat)"] < 0].sort_values(["Change (Badh/Ghat)", "Sell Pressure %"], ascending=[True, False])
+                st.dataframe(falling[["Current Time", "Symbol", "LTP", "Sell Pressure %", "Change (Badh/Ghat)", "Live Status"]], width="stretch", hide_index=True)
+
+    p_cols = ["Symbol", "LTP", "Chg %", "Buy Pressure %", "Sell Pressure %", "Bid Qty", "Ask Qty", "Vol Ratio"]
+    with p3:
+        buy_level = st.radio("Buy Pressure Level:", ["25% Se Upar (>25%)", "50% Se Upar (>50%)"], horizontal=True)
+        thresh_b = 50.0 if "50%" in buy_level else 25.0
+        st.dataframe(df[df["Buy Pressure %"] >= thresh_b].sort_values("Buy Pressure %", ascending=False)[p_cols], width="stretch", hide_index=True)
+    with p4:
+        sell_level = st.radio("Sell Pressure Level:", ["25% Se Upar (>25%)", "50% Se Upar (>50%)"], horizontal=True)
+        thresh_s = 50.0 if "50%" in sell_level else 25.0
+        st.dataframe(df[df["Sell Pressure %"] >= thresh_s].sort_values("Sell Pressure %", ascending=False)[p_cols], width="stretch", hide_index=True)
+
+# ==============================================================================
+# 7. EXTRA: INDICATORS, VOLUME LEADERS, WATCHLIST & 1-CLICK ORDER
+# ==============================================================================
+if sec_extra and not df.empty:
+    st.markdown("### 🧠 7. INDICATORS (EMA / RSI), VOLUME LEADERS, CUSTOM FILTER & ORDER")
+    ex1, ex2, ex3, ex4 = st.tabs(["📈 Best Indicators (EMA & RSI)", "🔊 Volume Leaders", "⭐ Custom Filter", "⚡ 1-Click Broker Order"])
+    with ex1:
+        st.dataframe(df[["Symbol", "LTP", "Chg %", "Pivot", "EMA 9", "EMA 21", "EMA 50", "EMA 200", "RSI"]], width="stretch", hide_index=True)
+    with ex2:
+        st.dataframe(df.sort_values("Volume", ascending=False)[["Symbol", "LTP", "Chg %", "Volume", "Vol Ratio", "OI Chg %"]].head(15), width="stretch", hide_index=True)
+    with ex3:
+        c_f1, c_f2 = st.columns(2)
+        min_chg = c_f1.number_input("Min Price Change %", value=2.0, step=0.5)
+        min_oi = c_f2.number_input("Min OI Change %", value=7.0, step=1.0)
+        st.dataframe(df[(df["Chg %"].abs() >= min_chg) & (df["OI Chg %"] >= min_oi)][["Symbol", "LTP", "Chg %", "OI Chg %", "Futures Signal", "SL", "Auto Qty"]], width="stretch", hide_index=True)
+    with ex4:
+        oc1, oc2, oc3, oc4 = st.columns([1.5, 1, 1, 1])
+        ord_sym = oc1.selectbox("Select Stock", df["Symbol"].tolist())
+        ord_side = oc2.selectbox("Side", ["BUY", "SELL"])
+        default_q = int(df[df["Symbol"] == ord_sym]["Auto Qty"].iloc[0])
+        ord_qty = oc3.number_input("Quantity", min_value=1, value=default_q)
+        if oc4.button("🚀 Fire Order", type="primary", width="stretch"):
+            ok, msg = scanner.place_dual_broker_order(broker_mode, shoonya_api, zerodha_api, ord_sym, ord_side, ord_qty)
+            if ok:
+                st.success(msg)
+            else:
+                st.error(msg)
+
+for idx, note in enumerate(st.session_state.custom_notes):
+    st.markdown(f"<div class='neon-card'><b>📌 Custom Section #{idx+1}:</b> {note}</div>", unsafe_allow_html=True)
+
+# --- AUTOMATIC REFRESH LOOP ---
+if auto_refresh:
+    time.sleep(refresh_sec)
+    st.rerun()
