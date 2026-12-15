@@ -648,3 +648,52 @@ for idx, note in enumerate(st.session_state.custom_notes):
 if auto_refresh:
     time.sleep(refresh_sec)
     st.rerun()
+    # ==============================================================================
+# NSE LIVE MATCH: CHANGE IN OI (> 6%) + F&O GAINERS & LOSERS
+# ==============================================================================
+st.markdown("### 🎯 NSE LIVE MATCH: CHANGE IN OI (> 6%) + F&O GAINER / LOSER")
+mc1, mc2 = st.columns([1.5, 1])
+with mc1:
+    min_oi_limit = st.number_input("Minimum OI Change % (Derivatives):", min_value=1.0, max_value=50.0, value=6.0, step=0.5)
+with mc2:
+    st.markdown("<div style='padding-top:28px;'></div>", unsafe_allow_html=True)
+    refresh_match_btn = st.button("🔄 Refresh NSE OI + Gainer/Loser Match", width="stretch")
+
+matched_df = scanner.fetch_nse_oi_gainer_loser_match(min_oi_pct=min_oi_limit)
+
+if matched_df.empty and not df.empty:
+    temp_df = df.copy()
+    temp_df["_oi"] = pd.to_numeric(temp_df["OI Chg %"].astype(str).str.replace("%", "").str.replace("+", ""), errors="coerce").fillna(0)
+    temp_df["_chg"] = pd.to_numeric(temp_df["Chg %"].astype(str).str.replace("%", "").str.replace("+", ""), errors="coerce").fillna(0)
+    sub = temp_df[temp_df["_oi"].abs() > min_oi_limit].copy()
+    if not sub.empty:
+        sub["Status"] = np.where(sub["_chg"] >= 0, "GAINER", "LOSER")
+        sub["Price Chg %"] = sub["_chg"]
+        sub["OI Chg %"] = sub["_oi"]
+        sub["Buildup"] = np.where(sub["_chg"] >= 0, "Long Buildup", "Short Buildup")
+        matched_df = sub[["Symbol", "Status", "LTP", "Price Chg %", "OI Chg %", "Buildup"]].sort_values(by="OI Chg %", ascending=False)
+
+if not matched_df.empty:
+    g_cnt = int((matched_df["Status"] == "GAINER").sum())
+    l_cnt = int((matched_df["Status"] == "LOSER").sum())
+    st.markdown(f"""
+    <div class="neon-card" style="padding:10px 16px;border-color:rgba(56,189,248,0.45);">
+        <b>Total Matched Stocks (OI > {min_oi_limit}%):</b> <span class="cyan-neon">{len(matched_df)}</span>   |  
+        <span class="green-neon"><b>GAINERS: {g_cnt}</b></span>   |  
+        <span class="red-neon"><b>LOSERS: {l_cnt}</b></span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    tab_all, tab_g, tab_l = st.tabs([
+        f"📋 All Matched ({len(matched_df)})",
+        f"🚀 Only Gainers ({g_cnt})",
+        f"🔻 Only Losers ({l_cnt})"
+    ])
+    with tab_all:
+        st.dataframe(matched_df, width="stretch", hide_index=True)
+    with tab_g:
+        st.dataframe(matched_df[matched_df["Status"] == "GAINER"], width="stretch", hide_index=True)
+    with tab_l:
+        st.dataframe(matched_df[matched_df["Status"] == "LOSER"], width="stretch", hide_index=True)
+else:
+    st.info(f"Abhi NSE list mein > {min_oi_limit}% OI Change ke saath koi F&O Gainer/Loser match nahi mila.")
