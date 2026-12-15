@@ -407,91 +407,112 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
     return pd.DataFrame(results), hist_df
 def fetch_nse_oi_gainer_loser_match(min_oi_pct=6.0):
     """
-    NSE ki Derivatives 'Change in Open Interest' (OI Spurts > 6%) list ko
-    Capital Market 'F&O Securities Top Gainers & Losers' list se match karke
-    batata hai ki stock GAINER hai ya LOSER.
+    NSE ki 'Change in Open Interest' (OI Spurts > 6%) list ko fetch karta hai,
+    aur un stocks ka live Price & % Change pehle NSE se, aur agar NSE block kare
+    toh seedha yfinance se nikal kar GAINER aur LOSER dono dikhata hai.
     """
     s = get_nse_session()
     oi_map = {}
-    gainers_map = {}
-    losers_map = {}
 
     try:
-        r_oi = s.get("https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings", timeout=8)
+        # 1. NSE se Change in Open Interest (OI Spurts) fetch karein
+        r_oi = s.get("https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings", timeout=10)
         if r_oi.status_code == 200:
             for item in r_oi.json().get("data", []):
                 sym = str(item.get("symbol", "")).strip().upper()
-                chg_oi_pct = float(item.get("avgInOI", item.get("perChangeInOI", item.get("pChange", 0))) or 0)
+                chg_oi_pct = float(item.get("avgInOI", item.get("perChangeInOI", 0)) or 0)
                 chg_oi_abs = int(item.get("changeInOI", 0) or 0)
                 latest_oi = int(item.get("latestOI", 0) or 0)
-                if sym and abs(chg_oi_pct) > float(min_oi_pct):
+                if sym and abs(chg_oi_pct) >= float(min_oi_pct):
                     oi_map[sym] = {
-                        "OI Chg %": round(chg_oi_pct, 2),
-                        "Chg in OI": chg_oi_abs,
-                        "Open Interest": latest_oi,
+                        "oi_pct": round(chg_oi_pct, 2),
+                        "chg_oi": chg_oi_abs,
+                        "latest_oi": latest_oi
                     }
     except Exception:
         pass
 
-    try:
-        r_gl = s.get("https://www.nseindia.com/api/live-analysis-variations?index=fno", timeout=8)
-        if r_gl.status_code == 200:
-            gl_data = r_gl.json()
-            for g in gl_data.get("FOSec", {}).get("data", []) or gl_data.get("gainers", {}).get("data", []):
-                sym = str(g.get("symbol", "")).strip().upper()
-                pchg = float(g.get("perChange", g.get("pChange", 0)) or 0)
-                ltp = float(g.get("ltp", g.get("lastPrice", 0)) or 0)
-                if sym and pchg > 0:
-                    gainers_map[sym] = {"LTP": ltp, "Price Chg %": round(pchg, 2)}
+    if not oi_map:
+        return pd.DataFrame()
 
-            for l in gl_data.get("losers", {}).get("data", []):
-                sym = str(l.get("symbol", "")).strip().upper()
-                pchg = float(l.get("perChange", l.get("pChange", 0)) or 0)
-                ltp = float(l.get("ltp", l.get("lastPrice", 0)) or 0)
-                if sym:
-                    losers_map[sym] = {"LTP": ltp, "Price Chg %": round(pchg, 2)}
-    except Exception:
-        pass
+    price_map = {}
 
-    if not losers_map:
+    # 2. Pehle NSE Gainers + Losers endpoints se price lene ki koshish karein
+    nse_endpoints = [
+        "https://www.nseindia.com/api/live-analysis-variations?index=gainers",
+        "https://www.nseindia.com/api/live-analysis-variations?index=loosers"
+    ]
+    for url in nse_endpoints:
         try:
-            r_los = s.get("https://www.nseindia.com/api/live-analysis-variations?index=loosers", timeout=8)
-            if r_los.status_code == 200:
-                for l in r_los.json().get("FOSec", {}).get("data", []):
-                    sym = str(l.get("symbol", "")).strip().upper()
-                    pchg = float(l.get("perChange", l.get("pChange", 0)) or 0)
-                    ltp = float(l.get("ltp", l.get("lastPrice", 0)) or 0)
-                    if sym:
-                        losers_map[sym] = {"LTP": ltp, "Price Chg %": round(pchg, 2)}
+            r = s.get(url, timeout=8)
+            if r.status_code == 200:
+                data = r.json()
+                # F&O ya allSec bucket se data nikalein
+                for key in ["FOSec", "allSec", "NIFTY"]:
+                    if key in data and isinstance(data[key], dict):
+                        for item in data[key].get("data", []):
+                            sym = str(item.get("symbol", "")).strip().upper()
+                            if sym in oi_map and sym not in price_map:
+                                price_map[sym] = {
+                                    "ltp": float(item.get("ltp", item.get("lastPrice", 0)) or 0),
+                                    "p_chg": round(float(item.get("perChange", item.get("pChange", 0)) or 0), 2)
+                                }
+        except Exception:
+            continue
+
+    # 3. Jin OI stocks ka price NSE se nahi mila (jaise Gainers), unhe yfinance se fetch karein
+    missing_syms = [sym for sym in oi_map.keys() if sym not in price_map and not sym.startswith("NIFTY")]
+    if missing_syms:
+        tickers = [f"{sym}.NS" for sym in missing_syms]
+        try:
+            hist = yf.download(tickers, period="5d", interval="1d", group_by="ticker", progress=False, threads=True)
+            for sym in missing_syms:
+                tkr = f"{sym}.NS"
+                try:
+                    sub_df = hist[tkr] if len(tickers) > 1 else hist
+                    sub_df = sub_df.dropna(subset=["Close"])
+                    if len(sub_df) >= 2:
+                        prev_close = float(sub_df["Close"].iloc[-2])
+                        curr_ltp = float(sub_df["Close"].iloc[-1])
+                        if prev_close > 0:
+                            p_chg = round(((curr_ltp - prev_close) / prev_close) * 100, 2)
+                            price_map[sym] = {
+                                "ltp": round(curr_ltp, 2),
+                                "p_chg": p_chg
+                            }
+                except Exception:
+                    continue
         except Exception:
             pass
 
+    # 4. Sabhi matched Gainers aur Losers ki final table banayein
     matched_rows = []
     for sym, oi_info in oi_map.items():
-        if sym in gainers_map:
+        if sym in price_map:
+            ltp = price_map[sym]["ltp"]
+            p_chg = price_map[sym]["p_chg"]
+
+            if p_chg > 0:
+                status = "GAINER"
+                buildup = "Long Buildup" if oi_info["oi_pct"] > 0 else "Short Covering"
+            elif p_chg < 0:
+                status = "LOSER"
+                buildup = "Short Buildup" if oi_info["oi_pct"] > 0 else "Long Unwinding"
+            else:
+                continue
+
             matched_rows.append({
                 "Symbol": sym,
-                "Status": "GAINER",
-                "LTP": gainers_map[sym]["LTP"],
-                "Price Chg %": gainers_map[sym]["Price Chg %"],
-                "OI Chg %": oi_info["OI Chg %"],
-                "Chg in OI": oi_info["Chg in OI"],
-                "Open Interest": oi_info["Open Interest"],
-                "Buildup": "Long Buildup",
-            })
-        elif sym in losers_map:
-            matched_rows.append({
-                "Symbol": sym,
-                "Status": "LOSER",
-                "LTP": losers_map[sym]["LTP"],
-                "Price Chg %": losers_map[sym]["Price Chg %"],
-                "OI Chg %": oi_info["OI Chg %"],
-                "Chg in OI": oi_info["Chg in OI"],
-                "Open Interest": oi_info["Open Interest"],
-                "Buildup": "Short Buildup",
+                "Status": status,
+                "LTP": ltp,
+                "Price Chg %": p_chg,
+                "OI Chg %": oi_info["oi_pct"],
+                "Chg in OI": oi_info["chg_oi"],
+                "Open Interest": oi_info["latest_oi"],
+                "Buildup": buildup
             })
 
-    res_df = pd.DataFrame(matched_rows)
-    if not res_df.empty:
-        res_df = res_df.sort_values(by="OI Chg %", ascending=False).reset_index(drop=True)
-    return res_df
+    df_out = pd.DataFrame(matched_rows)
+    if not df_out.empty:
+        df_out = df_out.sort_values(by="OI Chg %", ascending=False).reset_index(drop=True)
+    return df_out
