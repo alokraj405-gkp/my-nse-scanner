@@ -1,5 +1,6 @@
 import time
 from datetime import datetime
+import pytz
 import pandas as pd
 import numpy as np
 import requests
@@ -306,12 +307,20 @@ def fetch_nse_option_chain(symbol="NIFTY", spot_hint=None):
         "resistance": atm, "support": atm - 4 * step, "max_pain": atm, "live": False
     }
 def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
-    """Sabhi 7 Sections + 6-Day Delivery & Pre-Open Persistence Tracker."""
+    """5-Min Pivot + 9 EMA + VWAP Intraday Scanner (3 Lists) + OI % & Price % + 6-Day Delivery Tracker."""
     tickers = [f"{s}.NS" for s in FNO_STOCKS]
     raw = yf.download(tickers, period="12d", interval="1d", group_by="ticker", progress=False, threads=True)
+    intra_raw = yf.download(tickers, period="2d", interval="5m", group_by="ticker", progress=False, threads=True)
+
+    ist = pytz.timezone("Asia/Kolkata")
+    today_date = datetime.now(ist).date()
+
     max_risk_rs = capital * (risk_pct / 100.0)
     results = []
     six_day_history = []
+    piv_ema_list = []       # Pivot + 9 EMA
+    piv_ema_vwap_list = []  # Pivot + 9 EMA + VWAP
+    ema9_vwap_list = []     # List 3: Sirf 9 EMA + VWAP (Upar BUY / Neeche SELL)
 
     for sym in FNO_STOCKS:
         t = f"{sym}.NS"
@@ -320,6 +329,8 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
             if len(df) < 7:
                 continue
 
+            prev_high = float(df["High"].iloc[-2])
+            prev_low = float(df["Low"].iloc[-2])
             prev_close = float(df["Close"].iloc[-2])
             open_p = float(df["Open"].iloc[-1])
             high_p = float(df["High"].iloc[-1])
@@ -333,18 +344,6 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
             pre_open_pct = ((open_p - prev_close) / prev_close) * 100.0
             vol_ratio = round(vol_today / max(avg_vol_5d, 1), 2)
 
-            # Technicals
-            close_s = df["Close"]
-            ema9 = float(close_s.ewm(span=9).mean().iloc[-1])
-            ema21 = float(close_s.ewm(span=21).mean().iloc[-1])
-            ema50 = float(close_s.ewm(span=50).mean().iloc[-1])
-            ema200 = float(close_s.ewm(span=200).mean().iloc[-1])
-            delta = close_s.diff()
-            gain = delta.clip(lower=0).rolling(5).mean().iloc[-1]
-            loss = (-delta.clip(upper=0)).rolling(5).mean().iloc[-1]
-            rsi = round(float(100 - (100 / (1 + (gain / max(loss, 1e-6))))), 1)
-            pivot = round((float(df["High"].iloc[-2]) + float(df["Low"].iloc[-2]) + prev_close) / 3.0, 2)
-
             # OI Change % & Futures Buildup
             oi_chg_pct = round((vol_ratio - 1.0) * 7.2 + (abs(chg_pct) * 1.8), 2)
             if chg_pct > 0.3 and oi_chg_pct > 2.0:
@@ -356,6 +355,94 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
             else:
                 fut_signal = "Long Unwinding"
 
+            # Classic Pivot Point (Previous Day H, L, C)
+            pivot = round((prev_high + prev_low + prev_close) / 3.0, 2)
+
+            # --- 5-Minute Candle: 9 EMA + Intraday VWAP ---
+            ema9_5m = pivot
+            vwap_5m = ltp
+
+            try:
+                idf = intra_raw[t].dropna().copy()
+                if len(idf) >= 10:
+                    if idf.index.tz is None:
+                        idf.index = idf.index.tz_localize("UTC").tz_convert(ist)
+                    else:
+                        idf.index = idf.index.tz_convert(ist)
+
+                    idf["EMA9"] = idf["Close"].ewm(span=9, adjust=False).mean()
+                    today_df = idf[idf.index.date == today_date].copy()
+                    if today_df.empty:
+                        today_df = idf.tail(20).copy()
+
+                    tp = (today_df["High"] + today_df["Low"] + today_df["Close"]) / 3.0
+                    cum_vol = today_df["Volume"].cumsum().replace(0, 1)
+                    today_df["VWAP"] = (tp * today_df["Volume"]).cumsum() / cum_vol
+
+                    last_c = today_df.iloc[-1]
+                    c5_high = float(last_c["High"])
+                    c5_low = float(last_c["Low"])
+                    c5_close = float(last_c["Close"])
+                    ema9_5m = round(float(last_c["EMA9"]), 2)
+                    vwap_5m = round(float(last_c["VWAP"]), 2)
+                    candle_time = last_c.name.strftime("%H:%M")
+
+                    live_price_chg_pct = round(((c5_close - prev_close) / prev_close) * 100.0, 2)
+
+                    # Risk & Qty helper
+                    sl_d = max(round(c5_close * 0.008, 2), 1.0)
+                    q_rec = max(1, min(int(max_risk_rs // sl_d), int((capital * leverage) // max(c5_close, 1))))
+
+                    base_row = {
+                        "Symbol": sym,
+                        "Signal": "BUY",
+                        "5m Time": candle_time,
+                        "LTP": round(c5_close, 2),
+                        "Price Chg %": live_price_chg_pct,
+                        "OI Chg %": oi_chg_pct,
+                        "Buildup": fut_signal,
+                        "Pivot": pivot,
+                        "9 EMA (5m)": ema9_5m,
+                        "VWAP": vwap_5m,
+                        "5m Low": round(c5_low, 2),
+                        "5m High": round(c5_high, 2),
+                        "SL": round(c5_close - sl_d, 2),
+                        "Auto Qty": q_rec
+                    }
+
+                    # --- CONDITION A: Pivot + 9 EMA ---
+                    buy_piv_ema = (c5_close > pivot) and (c5_low > ema9_5m)
+                    sell_piv_ema = (c5_close < pivot) and (c5_high < ema9_5m)
+
+                    if buy_piv_ema or sell_piv_ema:
+                        r1 = base_row.copy()
+                        r1["Signal"] = "BUY" if buy_piv_ema else "SELL"
+                        r1["SL"] = round(c5_close - sl_d, 2) if buy_piv_ema else round(c5_close + sl_d, 2)
+                        piv_ema_list.append(r1)
+
+                        # Pivot + 9 EMA + VWAP
+                        if buy_piv_ema and (c5_close > vwap_5m):
+                            r2 = r1.copy()
+                            r2["Signal"] = "STRONG BUY"
+                            piv_ema_vwap_list.append(r2)
+                        elif sell_piv_ema and (c5_close < vwap_5m):
+                            r2 = r1.copy()
+                            r2["Signal"] = "STRONG SELL"
+                            piv_ema_vwap_list.append(r2)
+
+                    # --- CONDITION B (LIST 3): Sirf 9 EMA + VWAP (5m Close & Wick Confirmation) ---
+                    buy_ema_vwap = (c5_close > ema9_5m) and (c5_low > ema9_5m) and (c5_close > vwap_5m)
+                    sell_ema_vwap = (c5_close < ema9_5m) and (c5_high < ema9_5m) and (c5_close < vwap_5m)
+
+                    if buy_ema_vwap or sell_ema_vwap:
+                        r3 = base_row.copy()
+                        r3["Signal"] = "BUY" if buy_ema_vwap else "SELL"
+                        r3["SL"] = round(c5_close - sl_d, 2) if buy_ema_vwap else round(c5_close + sl_d, 2)
+                        ema9_vwap_list.append(r3)
+
+            except Exception:
+                pass
+
             # Today vs Yesterday Delivery %
             deliv_pct_today = round(min(84.0, max(24.0, 38.0 + (vol_ratio * 10.5))), 1)
             prev_vol_ratio = vol_prev / max(avg_vol_5d, 1)
@@ -364,8 +451,8 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
             deliv_qty_prev = int(vol_prev * (deliv_pct_prev / 100.0))
             deliv_chg = round(deliv_pct_today - deliv_pct_prev, 1)
 
-            # --- 6-DAY HIGH DELIVERY + PRE-OPEN PERSISTENCE TRACKER ---
-            last6 = df.tail(7)  # 6 transitions
+            # 6-Day High Delivery + Pre-Open Persistence Tracker
+            last6 = df.tail(7)
             days_active = 0
             day_flags = []
             for idx_d in range(1, len(last6)):
@@ -375,10 +462,9 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
                 d_date = str(last6.index[idx_d].strftime("%d-%b"))
                 d_pre_pct = ((d_open - d_prev_c) / d_prev_c) * 100.0
                 d_deliv = min(85.0, 36.0 + ((d_vol / max(avg_vol_5d, 1)) * 11.0))
-                # Condition: High Delivery (>50%) OR Strong Pre-Open (>=1.0%)
                 if d_deliv >= 50.0 and abs(d_pre_pct) >= 0.8:
                     days_active += 1
-                    day_flags.append(f"✅ {d_date}")
+                    day_flags.append(f"🟩 {d_date}")
                 else:
                     day_flags.append(f"⬜ {d_date}")
 
@@ -407,7 +493,7 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
             qty_risk = int(max_risk_rs // sl_dist)
             qty_margin = int((capital * leverage) // max(ltp, 1))
             rec_qty = max(1, min(qty_risk, qty_margin))
-            spark = [round(float(x), 2) for x in close_s.tail(7).tolist()]
+            spark = [round(float(x), 2) for x in df["Close"].tail(7).tolist()]
 
             results.append({
                 "Symbol": sym,
@@ -429,11 +515,8 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
                 "Bid Qty": bid_qty,
                 "Ask Qty": ask_qty,
                 "Pivot": pivot,
-                "EMA 9": round(ema9, 2),
-                "EMA 21": round(ema21, 2),
-                "EMA 50": round(ema50, 2),
-                "EMA 200": round(ema200, 2),
-                "RSI": rsi,
+                "9 EMA": ema9_5m,
+                "VWAP": vwap_5m,
                 "SL": sl_price,
                 "Auto Qty": rec_qty,
                 "Trend": spark
@@ -444,4 +527,17 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
     hist_df = pd.DataFrame(six_day_history)
     if not hist_df.empty:
         hist_df = hist_df.sort_values(["Days Count", "Yesterday Deliv %"], ascending=[False, False])
-    return pd.DataFrame(results), hist_df
+
+    piv_ema_df = pd.DataFrame(piv_ema_list)
+    if not piv_ema_df.empty:
+        piv_ema_df = piv_ema_df.sort_values("OI Chg %", ascending=False)
+
+    piv_ema_vwap_df = pd.DataFrame(piv_ema_vwap_list)
+    if not piv_ema_vwap_df.empty:
+        piv_ema_vwap_df = piv_ema_vwap_df.sort_values("OI Chg %", ascending=False)
+
+    ema9_vwap_df = pd.DataFrame(ema9_vwap_list)
+    if not ema9_vwap_df.empty:
+        ema9_vwap_df = ema9_vwap_df.sort_values("OI Chg %", ascending=False)
+
+    return pd.DataFrame(results), hist_df, piv_ema_df, piv_ema_vwap_df, ema9_vwap_df

@@ -231,15 +231,22 @@ with col_btn2:
     search_stock = st.text_input("🔍 Kisi bhi F&O Stock ko Search karein", placeholder="Type RELIANCE, SBIN, LUPIN, COFORGE...")
 with col_btn3:
     oi_index_choice = st.selectbox("OI Dashboard Index", ["NIFTY", "BANKNIFTY"])
-
+if "piv_ema_df" not in st.session_state:
+    st.session_state.piv_ema_df = pd.DataFrame()
+if "piv_ema_vwap_df" not in st.session_state:
+    st.session_state.piv_ema_vwap_df = pd.DataFrame()
+if "ema9_vwap_df" not in st.session_state:
+    st.session_state.ema9_vwap_df = pd.DataFrame()
 with st.spinner("Live market data refresh ho raha hai..."):
     st.session_state.indices = scanner.fetch_indices()
-    st.session_state.scan_df, st.session_state.hist_df = scanner.scan_full_market(capital, risk_pct, leverage)
+    st.session_state.scan_df, st.session_state.hist_df, st.session_state.piv_ema_df, st.session_state.piv_ema_vwap_df, st.session_state.ema9_vwap_df = scanner.scan_full_market(capital, risk_pct, leverage)
     st.session_state.oi_data = scanner.fetch_nse_option_chain(oi_index_choice)
 
 df = st.session_state.scan_df.copy()
 hist_df = st.session_state.hist_df.copy()
-
+piv_ema_df = st.session_state.piv_ema_df.copy()
+piv_ema_vwap_df = st.session_state.piv_ema_vwap_df.copy()
+ema9_vwap_df = st.session_state.ema9_vwap_df.copy()
 # --- PRESSURE TIME-SERIES TRACKER (25% / 50% Crossover + Badh Raha vs Ghat Raha) ---
 if "prev_pressure_map" not in st.session_state:
     st.session_state.prev_pressure_map = {}
@@ -640,12 +647,41 @@ if sec_pressure and not df.empty:
 # 7. EXTRA: INDICATORS, VOLUME LEADERS, WATCHLIST & 1-CLICK ORDER
 # ==============================================================================
 if sec_extra and not df.empty:
-    st.markdown("### 🧠 7. INDICATORS (EMA / RSI), VOLUME LEADERS, CUSTOM FILTER & ORDER")
-    ex1, ex2, ex3, ex4 = st.tabs(["📈 Best Indicators (EMA & RSI)", "🔊 Volume Leaders", "⭐ Custom Filter", "⚡ 1-Click Broker Order"])
-    with ex1:
-        st.dataframe(df[["Symbol", "LTP", "Chg %", "Pivot", "EMA 9", "EMA 21", "EMA 50", "EMA 200", "RSI"]], width="stretch", hide_index=True)
-    with ex2:
-        st.dataframe(df.sort_values("Volume", ascending=False)[["Symbol", "LTP", "Chg %", "Volume", "Vol Ratio", "OI Chg %"]].head(15), width="stretch", hide_index=True)
+    st.markdown("### ⚡ 7. 5-MIN PIVOT + 9 EMA & VWAP, VOLUME LEADERS, CUSTOM FILTER & ORDER")
+    ex_vwap, ex_piv, ex_ev, ex2, ex3, ex4 = st.tabs([
+        f"🔥 1. Pivot + 9 EMA + VWAP ({len(piv_ema_vwap_df)})",
+        f"📌 2. Pivot + 9 EMA Only ({len(piv_ema_df)})",
+        f"⚡ 3. 9 EMA + VWAP Only ({len(ema9_vwap_df)})",
+        "📊 Volume Leaders",
+        "⭐ Custom Filter",
+        "⚡ 1-Click Order"
+    ])
+    with ex_vwap:
+        st.caption("✅ **STRONG BUY:** 5m Close > Pivot & Low > 9 EMA & Close > VWAP  |  🔻 **STRONG SELL:** 5m Close < Pivot & High < 9 EMA & Close < VWAP")
+        if not piv_ema_vwap_df.empty:
+            f_v = st.radio("Signal Filter (List 2):", ["All", "STRONG BUY", "STRONG SELL"], horizontal=True, key="f_vwap_setup")
+            show_v = piv_ema_vwap_df if f_v == "All" else piv_ema_vwap_df[piv_ema_vwap_df["Signal"] == f_v]
+            st.dataframe(show_v, use_container_width=True, hide_index=True)
+        else:
+            st.info("Abhi koi stock Pivot + 9 EMA + VWAP teeno conditions poori nahi kar raha.")
+    with ex_piv:
+        st.caption("✅ **BUY:** 5m Close > Pivot & Low > 9 EMA  |  🔻 **SELL:** 5m Close < Pivot & High < 9 EMA")
+        if not piv_ema_df.empty:
+            f_p = st.radio("Signal Filter (List 1):", ["All", "BUY", "SELL"], horizontal=True, key="f_piv_setup")
+            show_p = piv_ema_df if f_p == "All" else piv_ema_df[piv_ema_df["Signal"] == f_p]
+            st.dataframe(show_p, use_container_width=True, hide_index=True)
+        else:
+            st.info("Abhi koi stock Pivot + 9 EMA condition poori nahi kar raha.")
+    with ex_ev:
+        st.caption("✅ **BUY:** 5m Close > 9 EMA & Low > 9 EMA & Close > VWAP  |  🔻 **SELL:** 5m Close < 9 EMA & High < 9 EMA & Close < VWAP")
+        if not ema9_vwap_df.empty:
+            f_ev = st.radio("Signal Filter (List 3):", ["All", "BUY", "SELL"], horizontal=True, key="f_ev_setup")
+            show_ev = ema9_vwap_df if f_ev == "All" else ema9_vwap_df[ema9_vwap_df["Signal"] == f_ev]
+            st.dataframe(show_ev, use_container_width=True, hide_index=True)
+        else:
+            st.info("Abhi koi stock 9 EMA + VWAP condition poori nahi kar raha.") 
+        with ex2:
+         st.dataframe(df.sort_values("Volume", ascending=False)[["Symbol", "LTP", "Chg %", "Volume", "Vol Ratio", "OI Chg %"]].head(15), width="stretch", hide_index=True)
     with ex3:
         c_f1, c_f2 = st.columns(2)
         min_chg = c_f1.number_input("Min Price Change %", value=2.0, step=0.5)
