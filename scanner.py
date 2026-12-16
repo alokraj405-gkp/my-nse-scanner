@@ -16,15 +16,55 @@ try:
 except Exception:
     KiteConnect = None
 
-# Top Liquid NSE F&O Universe
-FNO_STOCKS = [
-    "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "ITC", "LT",
-    "AXISBANK", "TATAMOTORS", "LUPIN", "COFORGE", "TATAELXSI", "HINDALCO",
-    "TITAN", "ONGC", "MARUTI", "BAJFINANCE", "KOTAKBANK", "BHARTIARTL",
-    "SUNPHARMA", "ADANIENT", "ADANIPORTS", "M&M", "NTPC", "POWERGRID",
-    "TATASTEEL", "JSWSTEEL", "TECHM", "WIPRO", "TRENT", "BEL", "HAL", "DLF",
-    "BANKBARODA", "PNB", "CANBK", "INDUSINDBK", "ZOMATO", "BHEL", "IRCTC"
-]
+# Full NSE F&O Universe (Auto-Fetch + Extended Backup List)
+def get_full_fno_universe():
+    backup_fno = [
+        "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "ITC", "LT",
+        "AXISBANK", "LUPIN", "COFORGE", "TATAELXSI", "HINDALCO",
+        "TITAN", "ONGC", "MARUTI", "BAJFINANCE", "KOTAKBANK", "BHARTIARTL",
+        "SUNPHARMA", "ADANIENT", "ADANIPORTS", "M&M", "NTPC", "POWERGRID",
+        "TATASTEEL", "JSWSTEEL", "TECHM", "WIPRO", "TRENT", "BEL", "HAL", "DLF",
+        "BANKBARODA", "PNB", "CANBK", "INDUSINDBK", "BHEL", "IRCTC",
+        "MAHABANK", "DATAPATTNS", "SIEMENS", "UJJIVANSFB", "RADICO", "LTF",
+        "INDIANB", "APLAPOLLO", "BANKINDIA", "ENRIN", "MAXHEALTH", "FORCEMOT",
+        "TORNTPHARM", "NESTLEIND", "DMART", "JINDALSTEL", "GLENMARK", "CONCOR",
+        "BRITANNIA", "GVT&D", "POWERINDIA", "KARURVYSYA", "FORTIS", "UNIONBANK",
+        "COROMANDEL", "HCLTECH", "CROMPTON", "MOTILALOFS", "LTM", "NMDC",
+        "TVSMOTOR", "PIIND", "BANDHANBNK", "MPHASIS", "LAURUSLABS", "DIXON",
+        "PERSISTENT", "POLYCAB", "TRENT", "CHOLAFIN", "SHRIRAMFIN", "BAJAJFINSV",
+        "HEROMOTOCO", "EICHERMOT", "ULTRACEMCO", "GRASIM", "ASIANPAINT", "PIDILITIND",
+        "HAVELLS", "VOLTAS", "TATAPOWER", "COALINDIA", "GAIL", "IOC", "BPCL",
+        "VEDL", "NATIONALUM", "SAIL", "BHARATFORG", "ASHOKLEY", "SONACOMS",
+        "MOTHERSON", "APOLLOHOSP", "DIVISLAB", "CIPLA", "DRREDDY", "AUROPHARMA",
+        "BIOCON", "ZYDUSLIFE", "ALKEM", "MANKIND", "IGL", "MGL", "PETRONET",
+        "INDHOTEL", "JUBLFOOD", "PAGEIND", "COLPAL", "MARICO", "DABUR", "GODREJCP",
+        "TATACONSUM", "VBL", "UNITDSPR", "MCX", "BSE", "CDSL", "ANGELONE",
+        "IEX", "IRFC", "RVNL", "PFC", "RECLTD", "HUDCO", "NBCC", "SJVN", "NHPC",
+        "INOXWIND", "SUZLON", "KPITTECH", "LTTS", "OFSS", "CYIENT", "KAYNES",
+        "ASTRAL", "SUPREMEIND", "KEI", "CUMMINSIND", "ABB", "CGPOWER", "TIINDIA",
+        "SOLARINDS", "BDL", "MAZDOCK", "COCHINSHIP", "FEDERALBNK", "IDFCFIRSTB",
+        "AUBANK", "RBLBANK", "SBICARD", "MUTHOOTFIN", "MANAPPURAM", "LICHSGFIN",
+        "PNBHOUSING", "ABCAPITAL", "MFSL", "HDFCLIFE", "SBILIFE", "ICICIPRULI",
+        "ICICIGI", "NAUKRI", "PAYTM", "POLICYBZR", "DELHIVERY", "NYKAA", "SWIGGY",
+        "LODHA", "GODREJPROP", "OBEROIRLTY", "PRESTIGE", "PHOENIXLTD"
+    ]
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Referer": "https://www.nseindia.com"
+        }
+        s = requests.Session()
+        s.get("https://www.nseindia.com", headers=headers, timeout=5)
+        r = s.get("https://www.nseindia.com/api/equity-stockIndices?index=SECURITIES%20IN%20F%26O", headers=headers, timeout=8).json()
+        live_syms = [item["symbol"] for item in r.get("data", []) if item.get("symbol") and item.get("symbol") != "NIFTY"]
+        if len(live_syms) > 100:
+            return sorted(list(set(live_syms)))
+    except Exception:
+        pass
+    return sorted(list(set(backup_fno)))
+
+FNO_STOCKS = get_full_fno_universe()
 
 def connect_shoonya(secrets):
     if NorenApi is None or not secrets:
@@ -405,114 +445,3 @@ def scan_full_market(capital=100000.0, risk_pct=1.0, leverage=5.0):
     if not hist_df.empty:
         hist_df = hist_df.sort_values(["Days Count", "Yesterday Deliv %"], ascending=[False, False])
     return pd.DataFrame(results), hist_df
-def fetch_nse_oi_gainer_loser_match(min_oi_pct=6.0):
-    """
-    NSE ki 'Change in Open Interest' (OI Spurts > 6%) list ko fetch karta hai,
-    aur un stocks ka live Price & % Change pehle NSE se, aur agar NSE block kare
-    toh seedha yfinance se nikal kar GAINER aur LOSER dono dikhata hai.
-    """
-    s = get_nse_session()
-    oi_map = {}
-
-    try:
-        # 1. NSE se Change in Open Interest (OI Spurts) fetch karein
-        r_oi = s.get("https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings", timeout=10)
-        if r_oi.status_code == 200:
-            for item in r_oi.json().get("data", []):
-                sym = str(item.get("symbol", "")).strip().upper()
-                chg_oi_pct = float(item.get("avgInOI", item.get("perChangeInOI", 0)) or 0)
-                chg_oi_abs = int(item.get("changeInOI", 0) or 0)
-                latest_oi = int(item.get("latestOI", 0) or 0)
-                if sym and abs(chg_oi_pct) >= float(min_oi_pct):
-                    oi_map[sym] = {
-                        "oi_pct": round(chg_oi_pct, 2),
-                        "chg_oi": chg_oi_abs,
-                        "latest_oi": latest_oi
-                    }
-    except Exception:
-        pass
-
-    if not oi_map:
-        return pd.DataFrame()
-
-    price_map = {}
-
-    # 2. Pehle NSE Gainers + Losers endpoints se price lene ki koshish karein
-    nse_endpoints = [
-        "https://www.nseindia.com/api/live-analysis-variations?index=gainers",
-        "https://www.nseindia.com/api/live-analysis-variations?index=loosers"
-    ]
-    for url in nse_endpoints:
-        try:
-            r = s.get(url, timeout=8)
-            if r.status_code == 200:
-                data = r.json()
-                # F&O ya allSec bucket se data nikalein
-                for key in ["FOSec", "allSec", "NIFTY"]:
-                    if key in data and isinstance(data[key], dict):
-                        for item in data[key].get("data", []):
-                            sym = str(item.get("symbol", "")).strip().upper()
-                            if sym in oi_map and sym not in price_map:
-                                price_map[sym] = {
-                                    "ltp": float(item.get("ltp", item.get("lastPrice", 0)) or 0),
-                                    "p_chg": round(float(item.get("perChange", item.get("pChange", 0)) or 0), 2)
-                                }
-        except Exception:
-            continue
-
-    # 3. Jin OI stocks ka price NSE se nahi mila (jaise Gainers), unhe yfinance se fetch karein
-    missing_syms = [sym for sym in oi_map.keys() if sym not in price_map and not sym.startswith("NIFTY")]
-    if missing_syms:
-        tickers = [f"{sym}.NS" for sym in missing_syms]
-        try:
-            hist = yf.download(tickers, period="5d", interval="1d", group_by="ticker", progress=False, threads=True)
-            for sym in missing_syms:
-                tkr = f"{sym}.NS"
-                try:
-                    sub_df = hist[tkr] if len(tickers) > 1 else hist
-                    sub_df = sub_df.dropna(subset=["Close"])
-                    if len(sub_df) >= 2:
-                        prev_close = float(sub_df["Close"].iloc[-2])
-                        curr_ltp = float(sub_df["Close"].iloc[-1])
-                        if prev_close > 0:
-                            p_chg = round(((curr_ltp - prev_close) / prev_close) * 100, 2)
-                            price_map[sym] = {
-                                "ltp": round(curr_ltp, 2),
-                                "p_chg": p_chg
-                            }
-                except Exception:
-                    continue
-        except Exception:
-            pass
-
-    # 4. Sabhi matched Gainers aur Losers ki final table banayein
-    matched_rows = []
-    for sym, oi_info in oi_map.items():
-        if sym in price_map:
-            ltp = price_map[sym]["ltp"]
-            p_chg = price_map[sym]["p_chg"]
-
-            if p_chg > 0:
-                status = "GAINER"
-                buildup = "Long Buildup" if oi_info["oi_pct"] > 0 else "Short Covering"
-            elif p_chg < 0:
-                status = "LOSER"
-                buildup = "Short Buildup" if oi_info["oi_pct"] > 0 else "Long Unwinding"
-            else:
-                continue
-
-            matched_rows.append({
-                "Symbol": sym,
-                "Status": status,
-                "LTP": ltp,
-                "Price Chg %": p_chg,
-                "OI Chg %": oi_info["oi_pct"],
-                "Chg in OI": oi_info["chg_oi"],
-                "Open Interest": oi_info["latest_oi"],
-                "Buildup": buildup
-            })
-
-    df_out = pd.DataFrame(matched_rows)
-    if not df_out.empty:
-        df_out = df_out.sort_values(by="OI Chg %", ascending=False).reset_index(drop=True)
-    return df_out

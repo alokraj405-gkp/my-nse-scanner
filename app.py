@@ -351,59 +351,82 @@ for col, (iname, info) in zip([ic1, ic2, ic3], idx_data.items()):
         st.markdown(f"<div class='neon-card'><div class='metric-title'>{iname}</div><div class='metric-val {clr}'>{info['ltp']:,.2f} <span style='font-size:15px;'>{arrow} {info['chg']:+.2f}%</span></div></div>", unsafe_allow_html=True)
 
 # ==============================================================================
-# SPECIAL LIST 1: F&O > ±2% + OI CHANGE > +7% + ADVANCE/DECLINE PAKAD INDICATOR
+# SPECIAL LIST 1: CUSTOM F&O MOVER + OI CHANGE + ADVANCE/DECLINE PAKAD INDICATOR
 # ==============================================================================
-if sec_special_1 and not df.empty:
-    st.markdown("### 🎯 SPECIAL LIST 1: F&O (±2% MOVER + OI CHANGE > +7%) & MARKET PAKAD")
-    fno_up = int((df["Chg %"] > 0).sum())
-    fno_down = int((df["Chg %"] < 0).sum())
-    fno_unch = int((df["Chg %"] == 0).sum())
+if sec_special_1:
+    from datetime import datetime
+    import pytz
 
-    if fno_up > fno_down * 1.35:
-        pakad_text = f"🟢 BULLS (BUYERS) KI PAKAD MAJBOOT HAI ({fno_up} UP vs {fno_down} DOWN)"
-        pakad_color = "#22e58b"
-    elif fno_down > fno_up * 1.35:
-        pakad_text = f"🔴 BEARS (SELLERS) KI PAKAD MAJBOOT HAI ({fno_down} DOWN vs {fno_up} UP)"
-        pakad_color = "#ff5c75"
+    ist_now = datetime.now(pytz.timezone("Asia/Kolkata"))
+    data_date_str = ist_now.strftime("%d %b %Y (%a) | %I:%M:%S %p IST")
+
+    st.markdown("### 🎯 SPECIAL LIST 1: CUSTOM F&O MOVER + OI CHANGE & MARKET PAKAD")
+    st.caption(f"📅 **Data Date & Time:** {data_date_str}")
+
+    # 1. User Custom Controls (Apne hisab se Price % aur OI % set karein)
+    c_p1, c_oi1 = st.columns(2)
+    with c_p1:
+        custom_price_pct = st.number_input(
+            "Minimum Price Change % (±)",
+            min_value=0.0, max_value=20.0, value=2.0, step=0.5, key="sl1_price_input"
+        )
+    with c_oi1:
+        custom_oi_pct = st.number_input(
+            "Minimum OI Change % (+)",
+            min_value=0.0, max_value=100.0, value=7.0, step=0.5, key="sl1_oi_input"
+        )
+
+    # 2. Automatic Fallback: Agar main 'df' fail/empty ho toh NSE Live Match data use karein
+    active_df = df.copy() if (df is not None and len(df) > 5) else pd.DataFrame()
+    data_source_label = "Primary Scanner Feed"
+
+    if active_df.empty:
+        # Check karein ki session_state mein NSE Live Match data saved hai ya fetch kar sakte hain
+        match_df = st.session_state.get("nse_match_df", pd.DataFrame())
+        if match_df is not None and not match_df.empty:
+            active_df = match_df.rename(columns={
+                "Price Chg %": "Chg %",
+                "OI Chg %": "OI Chg %"
+            })
+            data_source_label = "NSE Live Match Backup Feed"
+
+    st.caption(f"📡 **Active Feed:** {data_source_label}")
+
+    if not active_df.empty and "Chg %" in active_df.columns:
+        fno_up = int((active_df["Chg %"] > 0).sum())
+        fno_down = int((active_df["Chg %"] < 0).sum())
+        fno_unch = int((active_df["Chg %"] == 0).sum())
+
+        st.markdown(f"**▲ ADVANCE: {fno_up} | ▼ DECLINE: {fno_down} | ■ UNCHANGED: {fno_unch}**")
+
+        if fno_up > fno_down * 1.35:
+            st.success(f"🟢 BULLS (BUYERS) KI PAKAD MAJBOOT HAI ({fno_up} UP vs {fno_down} DOWN)")
+        elif fno_down > fno_up * 1.35:
+            st.error(f"🔴 BEARS (SELLERS) KI PAKAD MAJBOOT HAI ({fno_down} DOWN vs {fno_up} UP)")
+        else:
+            st.warning(f"🟡 MIXED / SIDEWAYS MARKET ({fno_up} UP vs {fno_down} DOWN)")
+
+        # Custom Filter Apply karein
+        oi_col = "OI Chg %" if "OI Chg %" in active_df.columns else None
+        if oi_col:
+            sl1_gainers = active_df[(active_df["Chg %"] >= custom_price_pct) & (active_df[oi_col] >= custom_oi_pct)]
+            sl1_losers  = active_df[(active_df["Chg %"] <= -custom_price_pct) & (active_df[oi_col] >= custom_oi_pct)]
+
+            col_g, col_l = st.columns(2)
+            with col_g:
+                st.markdown(f"#### 🚀 TOP GAINERS (> +{custom_price_pct}%) + OI (> +{custom_oi_pct}%) — [{len(sl1_gainers)} Stocks]")
+                if not sl1_gainers.empty:
+                    st.dataframe(sl1_gainers, use_container_width=True, hide_index=True)
+                else:
+                    st.info("Abhi is filter par koi Gainer match nahi hua.")
+            with col_l:
+                st.markdown(f"#### 🔻 TOP LOSERS (< -{custom_price_pct}%) + OI (> +{custom_oi_pct}%) — [{len(sl1_losers)} Stocks]")
+                if not sl1_losers.empty:
+                    st.dataframe(sl1_losers, use_container_width=True, hide_index=True)
+                else:
+                    st.info("Abhi is filter par koi Loser match nahi hua.")
     else:
-        pakad_text = f"🟡 DONO KI TAKKAR (MIXED / SIDEWAYS) — ({fno_up} UP | {fno_down} DOWN)"
-        pakad_color = "#facc15"
-
-    st.markdown(f"""
-    <div class="grip-banner">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-            <div>
-                <span class="metric-title">F&O ADVANCE / DECLINE / UNCHANGED</span><br>
-                <span class="green-neon" style="font-size:20px;font-weight:800;">▲ ADVANCE: {fno_up}</span>   |  
-                <span class="red-neon" style="font-size:20px;font-weight:800;">▼ DECLINE: {fno_down}</span>   |  
-                <span class="gold-neon" style="font-size:20px;font-weight:800;">■ UNCHANGED: {fno_unch}</span>
-            </div>
-            <div style="background:rgba(6,11,22,0.85);border:1px solid {pakad_color};padding:10px 18px;border-radius:12px;">
-                <span class="metric-title">AAJ KIS KI PAKAD MAJBOOT HAI?</span><br>
-                <span style="color:{pakad_color};font-size:17px;font-weight:800;">{pakad_text}</span>
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    oi_gainers = df[(df["Chg %"] >= 2.0) & (df["OI Chg %"] >= 7.0)].sort_values("OI Chg %", ascending=False)
-    oi_losers = df[(df["Chg %"] <= -2.0) & (df["OI Chg %"] >= 7.0)].sort_values("OI Chg %", ascending=False)
-
-    sp1_col1, sp1_col2 = st.columns(2)
-    cols_sp1 = ["Symbol", "LTP", "Chg %", "Pre-Open %", "OI Chg %", "Futures Signal", "SL", "Auto Qty"]
-    with sp1_col1:
-        st.markdown(f"<div class='neon-card-gold'><b class='green-neon'>🚀 TOP GAINERS (> +2%) + OI CHANGE (> +7%) — [{len(oi_gainers)} Stocks]</b></div>", unsafe_allow_html=True)
-        if not oi_gainers.empty:
-            st.dataframe(oi_gainers[cols_sp1], width="stretch", hide_index=True)
-        else:
-            st.info("Abhi koi F&O Gainer +2% aur +7% OI dono condition ek saath cross nahi kiya hai.")
-
-    with sp1_col2:
-        st.markdown(f"<div class='neon-card' style='border-color:rgba(255,92,117,0.5);'><b class='red-neon'>🔻 TOP LOSERS (< -2%) + OI CHANGE (> +7%) — [{len(oi_losers)} Stocks]</b></div>", unsafe_allow_html=True)
-        if not oi_losers.empty:
-            st.dataframe(oi_losers[cols_sp1], width="stretch", hide_index=True)
-        else:
-            st.info("Abhi koi F&O Loser -2% aur +7% OI dono condition ek saath cross nahi kiya hai.")
+        st.warning("⚠️ Live data load ho raha hai—neeche 'Refresh NSE OI + Gainer/Loser Match' ya upar 'SCAN NOW' dabayein.")
 
 # ==============================================================================
 # SPECIAL LIST 2: YESTERDAY HIGH DELIVERY + TODAY PRE-OPEN + 6-DAY PERSISTENCE
@@ -643,55 +666,140 @@ if sec_extra and not df.empty:
 
 for idx, note in enumerate(st.session_state.custom_notes):
     st.markdown(f"<div class='neon-card'><b>📌 Custom Section #{idx+1}:</b> {note}</div>", unsafe_allow_html=True)
-    # ==============================================================================
-# NSE LIVE MATCH: CHANGE IN OI (> 6%) + F&O GAINERS & LOSERS
 # ==============================================================================
-st.markdown("### 🎯 NSE LIVE MATCH: CHANGE IN OI (> 6%) + F&O GAINER / LOSER")
-mc1, mc2 = st.columns([1.5, 1])
-with mc1:
-    min_oi_limit = st.number_input("Minimum OI Change % (Derivatives):", min_value=1.0, max_value=50.0, value=6.0, step=0.5)
-with mc2:
-    st.markdown("<div style='padding-top:28px;'></div>", unsafe_allow_html=True)
-    refresh_match_btn = st.button("🔄 Refresh NSE OI + Gainer/Loser Match", width="stretch")
+# 8. NSE LIVE MATCH: CHANGE IN OI + F&O GAINER / LOSER (CUSTOM FILTER + DATE)
+# ==============================================================================
+import requests
+from datetime import datetime
+import pytz
 
-matched_df = scanner.fetch_nse_oi_gainer_loser_match(min_oi_pct=min_oi_limit)
+@st.cache_data(ttl=60)
+def fetch_nse_live_match_data():
+    # 1. Pehle scanner.py ka existing working function try karein
+    if hasattr(scanner, "fetch_nse_oi_gainer_loser_match"):
+        try:
+            res = scanner.fetch_nse_oi_gainer_loser_match()
+            if isinstance(res, tuple) and len(res) == 2 and not res[0].empty:
+                return res[0], res[1]
+            elif isinstance(res, pd.DataFrame) and not res.empty:
+                return res, ""
+        except Exception:
+            pass
 
-if matched_df.empty and not df.empty:
-    temp_df = df.copy()
-    temp_df["_oi"] = pd.to_numeric(temp_df["OI Chg %"].astype(str).str.replace("%", "").str.replace("+", ""), errors="coerce").fillna(0)
-    temp_df["_chg"] = pd.to_numeric(temp_df["Chg %"].astype(str).str.replace("%", "").str.replace("+", ""), errors="coerce").fillna(0)
-    sub = temp_df[temp_df["_oi"].abs() > min_oi_limit].copy()
-    if not sub.empty:
-        sub["Status"] = np.where(sub["_chg"] >= 0, "GAINER", "LOSER")
-        sub["Price Chg %"] = sub["_chg"]
-        sub["OI Chg %"] = sub["_oi"]
-        sub["Buildup"] = np.where(sub["_chg"] >= 0, "Long Buildup", "Short Buildup")
-        matched_df = sub[["Symbol", "Status", "LTP", "Price Chg %", "OI Chg %", "Buildup"]].sort_values(by="OI Chg %", ascending=False)
+    # 2. Direct NSE OI Spurts + F&O Equity Quote API (Exact Price % ke liye)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.nseindia.com/market-data/oi-spurts"
+    }
+    session = requests.Session()
+    session.get("https://www.nseindia.com", headers=headers, timeout=8)
 
-if not matched_df.empty:
-    g_cnt = int((matched_df["Status"] == "GAINER").sum())
-    l_cnt = int((matched_df["Status"] == "LOSER").sum())
-    st.markdown(f"""
-    <div class="neon-card" style="padding:10px 16px;border-color:rgba(56,189,248,0.45);">
-        <b>Total Matched Stocks (OI > {min_oi_limit}%):</b> <span class="cyan-neon">{len(matched_df)}</span>   |  
-        <span class="green-neon"><b>GAINERS: {g_cnt}</b></span>   |  
-        <span class="red-neon"><b>LOSERS: {l_cnt}</b></span>
-    </div>
-    """, unsafe_allow_html=True)
+    oi_res = session.get("https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings", headers=headers, timeout=10).json()
+    oi_list = oi_res.get("data", [])
+    nse_ts = oi_res.get("timestamp", "")
 
-    tab_all, tab_g, tab_l = st.tabs([
-        f"📋 All Matched ({len(matched_df)})",
-        f"🚀 Only Gainers ({g_cnt})",
-        f"🔻 Only Losers ({l_cnt})"
-    ])
-    with tab_all:
-        st.dataframe(matched_df, width="stretch", hide_index=True)
-    with tab_g:
-        st.dataframe(matched_df[matched_df["Status"] == "GAINER"], width="stretch", hide_index=True)
-    with tab_l:
-        st.dataframe(matched_df[matched_df["Status"] == "LOSER"], width="stretch", hide_index=True)
+    eq_res = session.get("https://www.nseindia.com/api/equity-stockIndices?index=SECURITIES%20IN%20F%26O", headers=headers, timeout=10).json()
+    eq_data = eq_res.get("data", [])
+
+    price_map = {}
+    for item in eq_data:
+        sym = item.get("symbol")
+        if sym:
+            price_map[sym] = {
+                "LTP": float(item.get("lastPrice", 0)),
+                "Price Chg %": float(item.get("pChange", 0))
+            }
+
+    rows = []
+    for row in oi_list:
+        sym = row.get("symbol")
+        if not sym:
+            continue
+        oi_chg_pct = float(row.get("avgInOI", 0))
+        chg_in_oi = int(row.get("changeInOI", 0))
+        open_int = int(row.get("latestOI", 0))
+
+        ltp = price_map.get(sym, {}).get("LTP", float(row.get("underlyingValue", 0)))
+        price_chg_pct = price_map.get(sym, {}).get("Price Chg %", 0.0)
+
+        if price_chg_pct > 0 and oi_chg_pct > 0:
+            buildup = "Long Buildup"
+        elif price_chg_pct < 0 and oi_chg_pct > 0:
+            buildup = "Short Buildup"
+        elif price_chg_pct > 0 and oi_chg_pct < 0:
+            buildup = "Short Covering"
+        else:
+            buildup = "Long Unwinding"
+
+        rows.append({
+            "Symbol": sym,
+            "Status": "GAINER" if price_chg_pct >= 0 else "LOSER",
+            "LTP": ltp,
+            "Price Chg %": round(price_chg_pct, 2),
+            "OI Chg %": round(oi_chg_pct, 2),
+            "Chg in OI": chg_in_oi,
+            "Open Interest": open_int,
+            "Buildup": buildup
+        })
+
+    return pd.DataFrame(rows), nse_ts
+
+st.markdown("---")
+st.markdown("### 🎯 NSE LIVE MATCH: CHANGE IN OI + F&O GAINER / LOSER")
+
+try:
+    raw_match_df, nse_data_time = fetch_nse_live_match_data()
+except Exception as e:
+    raw_match_df, nse_data_time = pd.DataFrame(), ""
+if raw_match_df.empty and df is not None and not df.empty:
+    raw_match_df = pd.DataFrame({
+        "Symbol": df["Symbol"],
+        "Status": df["Chg %"].apply(lambda x: "GAINER" if x >= 0 else "LOSER"),
+        "LTP": df["LTP"],
+        "Price Chg %": df["Chg %"],
+        "OI Chg %": df["OI Chg %"] if "OI Chg %" in df.columns else 0.0,
+        "Chg in OI": df["Chg in OI"] if "Chg in OI" in df.columns else 0,
+        "Open Interest": df["Open Interest"] if "Open Interest" in df.columns else 0,
+        "Buildup": df["Futures Signal"] if "Futures Signal" in df.columns else "-"
+    })
+    nse_data_time = "Primary Scanner Feed (Fallback)"
+ist_str = datetime.now(pytz.timezone("Asia/Kolkata")).strftime("%d %b %Y (%a) | %I:%M:%S %p IST")
+st.caption(f"📅 **NSE Feed Date & Time:** {nse_data_time if nse_data_time else ist_str}  |  **Checked At:** {ist_str}")
+
+if not raw_match_df.empty:
+    # Special List 1 ke automatic fallback ke liye session_state mein save karein
+    st.session_state["nse_match_df"] = raw_match_df.copy()
+
+    mc1, mc2, mc3 = st.columns([1.2, 1.2, 1])
+    with mc1:
+        min_oi_m = st.number_input("Minimum OI Change % (±):", 0.0, 100.0, 6.0, 0.5, key="match_oi_box")
+    with mc2:
+        min_pr_m = st.number_input("Minimum Price Change % (±):", 0.0, 20.0, 1.0, 0.5, key="match_pr_box")
+    with mc3:
+        st.write("")
+        if st.button("🔄 Refresh NSE Live Match", key="btn_refresh_match"):
+            fetch_nse_live_match_data.clear()
+            st.rerun()
+
+    filtered_match = raw_match_df[
+        (raw_match_df["OI Chg %"].abs() >= min_oi_m) &
+        (raw_match_df["Price Chg %"].abs() >= min_pr_m)
+    ].sort_values(by="OI Chg %", ascending=False)
+
+    g_cnt = int((filtered_match["Status"] == "GAINER").sum())
+    l_cnt = int((filtered_match["Status"] == "LOSER").sum())
+    st.info(f"**Total Matched Stocks (OI ≥ {min_oi_m}% & Price ≥ {min_pr_m}%): {len(filtered_match)} | GAINERS: {g_cnt} | LOSERS: {l_cnt}**")
+
+    t_all, t_g, t_l = st.tabs([f"All Matched ({len(filtered_match)})", f"Only Gainers ({g_cnt})", f"Only Losers ({l_cnt})"])
+    with t_all:
+        st.dataframe(filtered_match, width="stretch", hide_index=True)
+    with t_g:
+        st.dataframe(filtered_match[filtered_match["Status"] == "GAINER"], width="stretch", hide_index=True)
+    with t_l:
+        st.dataframe(filtered_match[filtered_match["Status"] == "LOSER"], width="stretch", hide_index=True)
 else:
-    st.info(f"Abhi NSE list mein > {min_oi_limit}% OI Change ke saath koi F&O Gainer/Loser match nahi mila.")
+    st.warning("⚠️ NSE Live Match feed load nahi ho paya—'Refresh NSE Live Match' dabayein.")
 # --- AUTOMATIC REFRESH LOOP ---
 if auto_refresh:
     time.sleep(refresh_sec)
